@@ -1,0 +1,79 @@
+# myobu-mcp
+
+An MCP server for Myobu. It does two things:
+
+- **Send and receive** text and files through Myobu's short codes.
+- **Hand off working context** between agent sessions. One session saves a context note and the files that go with it. Another session or chat loads the bundle with a 6-character code.
+
+The server also ships the **`myobu-handoff` skill** through MCP skills (`io.modelcontextprotocol/skills`). The skill teaches the model to write a good handoff note and to treat a loaded one as data.
+
+## Where it works
+
+| Client | Tools | Skill |
+| --- | --- | --- |
+| Claude Code CLI (2.1.331+) | yes | yes |
+| Claude Code in VS Code | yes | yes |
+| Claude Desktop chat (server added in `claude_desktop_config.json`) | yes | no |
+| `claude -p` and the Agent SDK | yes | no |
+
+Results come from [../skill-probe](../skill-probe). Skills only reach a client when it uses protocol 2026-07-28. That needs `serveStdio(factory)` and not `McpServer.connect(new StdioServerTransport())`.
+
+The tool descriptions repeat the key rules, so clients that get no skill still behave correctly.
+
+## Setup
+
+```sh
+cd mcp/myobu
+npm install
+npm test          # all tools against an in-memory mock backend
+npm run smoke     # live round-trip against production: 3 shares, then deletes them
+```
+
+To register it in Claude Code, the repo's `.mcp.json` already does this. Elsewhere, run:
+
+```sh
+claude mcp add myobu -s project -- node mcp/myobu/server.mjs
+```
+
+### Environment variables
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `MYOBU_API_BASE` | `https://myobu.pred8ar.in` | Backend root. Use `http://localhost:8000` for a local backend. |
+| `MYOBU_MCP_HOME` | `~/.myobu-mcp` | Holds `sent.json`, the delete tokens for shares sent from this machine. |
+
+## Tools
+
+| Tool | What it does |
+| --- | --- |
+| `myobu_send_text` | Shares text of up to 100k characters. Returns a code, a link and the expiry. Optionally one-time. |
+| `myobu_send_files` | Uploads files: init, then a PUT to storage, then confirm. Max 100 files and 100 MB. Scripts and executables are refused. |
+| `myobu_receive` | Opens a share by code or link. Text is returned; files go to `./myobu-received/<code>/`. A context bundle is detected and loaded. |
+| `myobu_save_context` | Uploads `myobu-context.md`, `myobu-manifest.json` and the chosen files as one share. Files that look like secrets are skipped. |
+| `myobu_load_context` | Downloads a bundle and checks each file's sha256. Files are restored under `<dest>/files/<original path>`. Returns the note with a trust warning. |
+| `myobu_list_sent` | Lists live shares sent from this machine. |
+| `myobu_delete` | Revokes a share sent from this machine, using the stored delete token. |
+
+### Context bundle format (`myobu-context/1`)
+
+A bundle is an ordinary Myobu files share containing these files:
+
+- **`myobu-context.md`**: the handoff note. It has YAML frontmatter with `title`, `created_at`, `source_cwd` and `format`.
+- **`myobu-manifest.json`**, which contains:
+  - `format`
+  - `title`
+  - `created_at`
+  - `context`
+  - `context_sha256`
+  - `files: [{ name, original_path, size, sha256 }]`
+
+  The tools generate and read this file; the model never writes it. It marks the share as a bundle and keeps the original paths, because Myobu stores only base names. It also lets the loader detect corrupted or changed files.
+- **The attached files.** Duplicate base names get upload names like `index (2).ts`.
+
+## Limits and known gaps (v0.1, functionality first)
+
+- **No encryption.** Anyone with a code can read the share until it expires. Don't share secrets.
+- **No client-side rate limiting.** The backend allows 10 new shares per hour per IP, and the tools report a 429 clearly.
+- **No one-time option for file shares or bundles.** The backend deletes a one-time files share at the first file download.
+- **Codes are not guaranteed unique** on the backend. With 32^6 possible codes, a collision is unlikely.
+- **Received files never overwrite existing ones.** A name that already exists gets a ` (2)` suffix.

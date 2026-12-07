@@ -1,0 +1,25 @@
+{
+  "name": "myobu-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MCP server for Myobu: send and receive shares, and hand off working context between agent sessions. Ships the myobu-handoff skill.",
+  "type": "module",
+  "bin": {
+    "myobu-mcp": "server.mjs"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node test/selftest.mjs",
+    "smoke": "node test/smoke-live.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.4.0",
+    "zod": "^4.2.0"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "^2.4.0"
+  }
+}
