@@ -16,24 +16,30 @@ The server also ships the **`myobu-handoff` skill** through MCP skills (`io.mode
 | Claude Desktop chat (server added in `claude_desktop_config.json`) | yes | no |
 | `claude -p` and the Agent SDK | yes | no |
 
-Results come from [../skill-probe](../skill-probe). Skills only reach a client when it uses protocol 2026-07-28. That needs `serveStdio(factory)` and not `McpServer.connect(new StdioServerTransport())`.
+These results come from testing each client with a probe server. Skills only reach a client when it uses protocol 2026-07-28. That needs `serveStdio(factory)` and not `McpServer.connect(new StdioServerTransport())`.
 
 The tool descriptions repeat the key rules, so clients that get no skill still behave correctly.
 
 ## Setup
 
+Requires Node 20 or later.
+
 ```sh
-cd mcp/myobu
+git clone https://github.com/predator094/myobu-mcp.git
+cd myobu-mcp
 npm install
 npm test          # all tools against an in-memory mock backend
-npm run smoke     # live round-trip against production: 3 shares, then deletes them
 ```
 
-To register it in Claude Code, the repo's `.mcp.json` already does this. Elsewhere, run:
+Register it with Claude Code for all your projects. Use the absolute path to `server.mjs`:
 
 ```sh
-claude mcp add myobu -s project -- node mcp/myobu/server.mjs
+claude mcp add myobu -s user -- node /absolute/path/to/myobu-mcp/server.mjs
 ```
+
+Restart Claude Code. Then try "save this context to Myobu" in one session and "load Myobu context CODE" in another.
+
+`npm run smoke` runs a live round-trip against production: it creates 3 shares and then deletes them.
 
 ### Environment variables
 
