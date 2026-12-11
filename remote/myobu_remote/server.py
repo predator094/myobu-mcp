@@ -13,6 +13,7 @@ resources: we register every file with `add_resource`.
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,9 @@ from mcp.types import INVALID_PARAMS, Resource
 
 from myobu_remote.skills_provider import load_skills
 
+# Logs which skills request came in, so you can see what a client actually asks for.
+log = logging.getLogger("myobu_remote")
+
 # The skills are the same for every user and change only on redeploy, so clients may
 # share and cache them for 5 minutes (the Node server uses the same values).
 CACHE = {"ttl_ms": 300_000, "cache_scope": "public"}
@@ -51,9 +55,11 @@ def build_server(skills_root: Path) -> MCPServer:
     files = {f.uri: f for s in loaded for f in s.files}
 
     async def list_skills(ctx: ServerRequestContext[Any, Any], params: ListSkillsParams) -> ListSkillsResult:
+        log.info("skills/list")
         return ListSkillsResult(skills=[s.skill for s in loaded], **CACHE)
 
     async def get_skill(ctx: ServerRequestContext[Any, Any], params: GetSkillParams) -> GetSkillResult:
+        log.info("skills/get %s", params.uri)
         skill = by_uri.get(params.uri)
         if skill is None:
             raise MCPError(code=INVALID_PARAMS, message=f"unknown skill: {params.uri}")
@@ -61,6 +67,7 @@ def build_server(skills_root: Path) -> MCPServer:
 
     async def read_directory(ctx: ServerRequestContext[Any, Any], params: ReadDirectoryParams) -> ReadDirectoryResult:
         # Direct children only: files sitting right in this folder, plus subfolders.
+        log.info("resources/directory/read %s", params.uri)
         prefix = params.uri.rstrip("/") + "/"
         children: dict[str, Resource] = {}
         for uri, f in files.items():

@@ -5,6 +5,7 @@ Streamable HTTP is MCP's remote transport: the client POSTs JSON-RPC messages to
 can answer any request; that is what makes it easy to host later.
 """
 
+import logging
 import os
 from pathlib import Path
 
@@ -14,6 +15,7 @@ DEFAULT_SKILLS_DIR = Path(__file__).resolve().parents[2] / "skills"  # the repo'
 
 
 def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s:     [myobu] %(message)s")
     skills_dir = Path(os.environ.get("MYOBU_SKILLS_DIR", DEFAULT_SKILLS_DIR))
     host = os.environ.get("HOST", "127.0.0.1")
     port = int(os.environ.get("PORT", "8000"))
