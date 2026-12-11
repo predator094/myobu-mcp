@@ -94,3 +94,18 @@ async def test_send_files_bound_to_card():
         res = await client.read_resource("ui://myobu/share-card.html")
     assert res.contents[0].mime_type == "text/html;profile=mcp-app"
     assert "<html" in res.contents[0].text.lower()
+
+
+def test_card_is_self_contained():
+    html = (Path(__file__).resolve().parents[1] / "myobu_remote" / "assets" / "share-card.html").read_text(encoding="utf-8")
+    for needle in (
+        "ui/initialize",
+        "ui/notifications/initialized",
+        "ui/notifications/tool-result",
+        "tools/call",
+        "myobu_delete",
+        "ui/open-link",
+    ):
+        assert needle in html, needle
+    assert "<script src=" not in html  # no external scripts: the card is one file
+    assert len(html.encode("utf-8")) < 40_000
