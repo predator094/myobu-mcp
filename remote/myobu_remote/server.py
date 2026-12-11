@@ -14,6 +14,7 @@ resources: we register every file with `add_resource`.
 
 from __future__ import annotations
 
+import base64
 import logging
 from pathlib import Path
 from typing import Any
@@ -31,7 +32,7 @@ from mcp.shared.skills import (
     ReadDirectoryParams,
     ReadDirectoryResult,
 )
-from mcp.types import INVALID_PARAMS, Resource
+from mcp.types import INVALID_PARAMS, Icon, Resource
 
 from myobu_remote.api import MyobuApi
 from myobu_remote.tools import register_tools
@@ -48,6 +49,26 @@ INSTRUCTIONS = (
     "Myobu shares text and files through short codes and moves working context between "
     "agent sessions. The myobu-handoff skill explains how to write and load a handoff."
 )
+
+WEBSITE_URL = "https://myobu.pred8ar.in"
+ASSETS = Path(__file__).parent / "assets"
+
+
+def _icons() -> list[Icon]:
+    """The Myobu logo (red ribbon tab with a torii, from the web app), as data: URIs.
+
+    Embedded rather than linked, so the icon shows wherever the server is hosted and
+    whether or not the website is up. The logo has its own background, so one icon
+    serves light and dark themes.
+    """
+
+    def data_uri(name: str, mime: str) -> str:
+        return f"data:{mime};base64," + base64.b64encode((ASSETS / name).read_bytes()).decode("ascii")
+
+    return [
+        Icon(src=data_uri("icon.svg", "image/svg+xml"), mime_type="image/svg+xml", sizes=["any"]),
+        Icon(src=data_uri("icon-180.png", "image/png"), mime_type="image/png", sizes=["180x180"]),
+    ]
 
 
 def build_server(skills_root: Path, api: MyobuApi | None = None) -> MCPServer:
@@ -89,6 +110,8 @@ def build_server(skills_root: Path, api: MyobuApi | None = None) -> MCPServer:
     mcp = MCPServer(
         "myobu-remote",
         instructions=INSTRUCTIONS,
+        website_url=WEBSITE_URL,
+        icons=_icons(),
         extensions=[Skills(list_skills=list_skills, get_skill=get_skill, read_directory=read_directory)],
     )
     for f in files.values():

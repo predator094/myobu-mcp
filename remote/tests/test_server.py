@@ -68,3 +68,20 @@ async def test_read_directory_root():
     by_uri = {e.uri: e for e in entries}
     assert set(by_uri) == {SKILL_URI, "skill://myobu-handoff/references"}
     assert by_uri["skill://myobu-handoff/references"].mime_type == "inode/directory"
+
+
+async def test_server_info_has_logo_and_website():
+    import base64
+
+    assets = Path(__file__).resolve().parents[1] / "myobu_remote" / "assets"
+    async with connect() as client:
+        info = client.server_info
+    assert info.name == "myobu-remote"
+    assert info.website_url == "https://myobu.pred8ar.in"
+    by_mime = {i.mime_type: i for i in info.icons}
+    assert set(by_mime) == {"image/svg+xml", "image/png"}
+    for mime, name in (("image/svg+xml", "icon.svg"), ("image/png", "icon-180.png")):
+        src = by_mime[mime].src
+        assert src.startswith(f"data:{mime};base64,")
+        assert base64.b64decode(src.split(",", 1)[1]) == (assets / name).read_bytes()
+    assert by_mime["image/png"].sizes == ["180x180"]
