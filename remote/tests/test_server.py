@@ -1,0 +1,70 @@
+import hashlib
+from pathlib import Path
+
+import pytest
+from mcp import Client
+from mcp.client.extensions.skills import Skills as ClientSkills
+from mcp.shared.exceptions import MCPError
+from mcp.types import INVALID_PARAMS
+
+from myobu_remote.server import build_server
+
+REPO_SKILLS = Path(__file__).resolve().parents[2] / "skills"
+SKILL_URI = "skill://myobu-handoff/SKILL.md"
+
+pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+def connect():
+    # Passing the server object (not a URL) runs it in-process: fast, no ports.
+    return Client(build_server(REPO_SKILLS), extensions=[ClientSkills()])
+
+
+async def test_list_skills():
+    async with connect() as client:
+        skills = await client.extension(ClientSkills).list_skills()
+    assert [s.uri for s in skills] == [SKILL_URI]
+
+
+async def test_get_skill():
+    async with connect() as client:
+        skill = await client.extension(ClientSkills).get_skill(SKILL_URI)
+    assert len(skill.resources) == 3
+
+
+async def test_get_unknown_skill_is_invalid_params():
+    async with connect() as client:
+        with pytest.raises(MCPError) as err:
+            await client.extension(ClientSkills).get_skill("skill://nope/SKILL.md")
+    assert err.value.code == INVALID_PARAMS
+
+
+async def test_every_file_readable_and_digest_matches():
+    async with connect() as client:
+        skill = await client.extension(ClientSkills).get_skill(SKILL_URI)
+        for res in skill.resources:
+            result = await client.read_resource(res.uri)
+            text = result.contents[0].text
+            assert "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest() == res.digest
+
+
+async def test_read_directory_references():
+    async with connect() as client:
+        entries = await client.extension(ClientSkills).read_directory("skill://myobu-handoff/references")
+    assert {e.uri for e in entries} == {
+        "skill://myobu-handoff/references/context-template.md",
+        "skill://myobu-handoff/references/receiving.md",
+    }
+
+
+async def test_read_directory_root():
+    async with connect() as client:
+        entries = await client.extension(ClientSkills).read_directory("skill://myobu-handoff")
+    by_uri = {e.uri: e for e in entries}
+    assert set(by_uri) == {SKILL_URI, "skill://myobu-handoff/references"}
+    assert by_uri["skill://myobu-handoff/references"].mime_type == "inode/directory"

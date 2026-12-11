@@ -1,0 +1,86 @@
+"""The Myobu MCP server (Step 0: it only serves skills).
+
+How a client gets a skill over MCP (SEP-2640, extension `io.modelcontextprotocol/skills`):
+
+1. `skills/list`               -> which skills exist (URI, name, description, file manifest)
+2. `skills/get`                -> one skill by its SKILL.md URI
+3. `resources/read`            -> the actual text of SKILL.md or any other file
+4. `resources/directory/read`  -> optional: list a folder, e.g. references/
+
+1, 2 and 4 come from the `Skills` extension and the handlers below. 3 is plain MCP
+resources: we register every file with `add_resource`.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from mcp.server.context import ServerRequestContext
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.resources import TextResource
+from mcp.server.skills import Skills
+from mcp.shared.exceptions import MCPError
+from mcp.shared.skills import (
+    GetSkillParams,
+    GetSkillResult,
+    ListSkillsParams,
+    ListSkillsResult,
+    ReadDirectoryParams,
+    ReadDirectoryResult,
+)
+from mcp.types import INVALID_PARAMS, Resource
+
+from myobu_remote.skills_provider import load_skills
+
+# The skills are the same for every user and change only on redeploy, so clients may
+# share and cache them for 5 minutes (the Node server uses the same values).
+CACHE = {"ttl_ms": 300_000, "cache_scope": "public"}
+
+INSTRUCTIONS = (
+    "Myobu shares text and files through short codes and moves working context between "
+    "agent sessions. The myobu-handoff skill explains how to write and load a handoff."
+)
+
+
+def build_server(skills_root: Path) -> MCPServer:
+    loaded = load_skills(skills_root)  # fails here, at startup, if a skill is broken
+    by_uri = {s.skill.uri: s.skill for s in loaded}
+
+    # Every file of every skill, by URI (folders are derived from these paths).
+    files = {f.uri: f for s in loaded for f in s.files}
+
+    async def list_skills(ctx: ServerRequestContext[Any, Any], params: ListSkillsParams) -> ListSkillsResult:
+        return ListSkillsResult(skills=[s.skill for s in loaded], **CACHE)
+
+    async def get_skill(ctx: ServerRequestContext[Any, Any], params: GetSkillParams) -> GetSkillResult:
+        skill = by_uri.get(params.uri)
+        if skill is None:
+            raise MCPError(code=INVALID_PARAMS, message=f"unknown skill: {params.uri}")
+        return GetSkillResult(skill=skill, **CACHE)
+
+    async def read_directory(ctx: ServerRequestContext[Any, Any], params: ReadDirectoryParams) -> ReadDirectoryResult:
+        # Direct children only: files sitting right in this folder, plus subfolders.
+        prefix = params.uri.rstrip("/") + "/"
+        children: dict[str, Resource] = {}
+        for uri, f in files.items():
+            if not uri.startswith(prefix):
+                continue
+            rest = uri[len(prefix):]
+            if "/" in rest:  # deeper down: show the subfolder once
+                sub = rest.split("/", 1)[0]
+                children.setdefault(prefix + sub, Resource(uri=prefix + sub, name=sub, mime_type="inode/directory"))
+            else:
+                children[uri] = Resource(uri=uri, name=rest, mime_type=f.mime_type)
+        if not children:
+            raise MCPError(code=INVALID_PARAMS, message=f"unknown directory: {params.uri}")
+        return ReadDirectoryResult(resources=list(children.values()), **CACHE)
+
+    mcp = MCPServer(
+        "myobu-remote",
+        instructions=INSTRUCTIONS,
+        extensions=[Skills(list_skills=list_skills, get_skill=get_skill, read_directory=read_directory)],
+    )
+    for f in files.values():
+        mcp.add_resource(TextResource(uri=f.uri, name=f.rel_path, mime_type=f.mime_type, text=f.text))
+    return mcp
