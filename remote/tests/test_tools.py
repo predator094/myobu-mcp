@@ -145,6 +145,30 @@ async def test_send_files_then_receive(fake):
     assert "pic.png (2 bytes, binary, download from the link)" in body
 
 
+async def test_send_files_structured_content(fake):
+    async with connect(fake) as client:
+        sent = await client.call_tool(
+            "myobu_send_files",
+            {"files": [{"path": "a/notes.md", "text": "# hi\n"}, {"path": ".env", "text": "K=V"}], "passcode": "FIL234"},
+        )
+    assert not sent.is_error, text_of(sent)
+    sc = sent.structured_content
+    assert sc["code"] == "FIL234"
+    assert sc["url"].endswith("/s/" + sc["share_id"])
+    assert sc["delete_token"].startswith("tok-")
+    assert sc["expires_at"]
+    assert sc["files"] == [{"name": "notes.md", "size": 5}]
+    assert sc["skipped"] == [".env"]
+    assert "Code: FIL234" in text_of(sent)  # the text result is unchanged
+
+
+async def test_send_files_error_has_no_structured_content(fake):
+    async with connect(fake) as client:
+        res = await client.call_tool("myobu_send_files", {"files": [{"path": ".env", "text": "K=V"}]})
+    assert res.is_error
+    assert res.structured_content is None
+
+
 async def test_send_files_only_secrets_is_error(fake):
     async with connect(fake) as client:
         res = await client.call_tool("myobu_send_files", {"files": [{"path": ".env", "text": "K=V"}]})

@@ -19,6 +19,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from mcp.server.apps import Apps, ResourceCsp, ResourcePermissions
 from mcp.server.context import ServerRequestContext
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.resources import TextResource
@@ -35,7 +36,7 @@ from mcp.shared.skills import (
 from mcp.types import INVALID_PARAMS, Icon, Resource
 
 from myobu_remote.api import MyobuApi
-from myobu_remote.tools import register_tools
+from myobu_remote.tools import CARD_URI, register_app_tools, register_tools
 from myobu_remote.skills_provider import load_skills
 
 # Logs which skills request came in, so you can see what a client actually asks for.
@@ -107,14 +108,29 @@ def build_server(skills_root: Path, api: MyobuApi | None = None) -> MCPServer:
             raise MCPError(code=INVALID_PARAMS, message=f"unknown directory: {params.uri}")
         return ReadDirectoryResult(resources=list(children.values()), **CACHE)
 
+    api = api or MyobuApi()
+
+    # MCP Apps: tools that come with a card. The server reads them when it is built,
+    # so they are registered before MCPServer(...).
+    apps = Apps()
+    register_app_tools(apps, api)
+    apps.add_html_resource(
+        CARD_URI,
+        (ASSETS / "share-card.html").read_text(encoding="utf-8"),
+        name="Myobu share card",
+        csp=ResourceCsp(resource_domains=["https://fonts.googleapis.com", "https://fonts.gstatic.com"]),
+        permissions=ResourcePermissions(clipboard_write={}),
+        prefers_border=False,
+    )
+
     mcp = MCPServer(
         "myobu-remote",
         instructions=INSTRUCTIONS,
         website_url=WEBSITE_URL,
         icons=_icons(),
-        extensions=[Skills(list_skills=list_skills, get_skill=get_skill, read_directory=read_directory)],
+        extensions=[Skills(list_skills=list_skills, get_skill=get_skill, read_directory=read_directory), apps],
     )
     for f in files.values():
         mcp.add_resource(TextResource(uri=f.uri, name=f.rel_path, mime_type=f.mime_type, text=f.text))
-    register_tools(mcp, api or MyobuApi())
+    register_tools(mcp, api)
     return mcp
