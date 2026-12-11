@@ -143,9 +143,14 @@ pre.isError { color: var(--danger); }
   const pending = new Map();
   const post = (msg) => window.parent.postMessage({ jsonrpc: '2.0', ...msg }, '*');
   const notify = (method, params) => post({ method, params: params || {} });
-  const request = (method, params) => new Promise((resolve, reject) => {
+  // Every request gives up after 20 s, so a host that never answers can't leave the card stuck.
+  const request = (method, params, timeoutMs = 20000) => new Promise((resolve, reject) => {
     const id = nextId++;
-    pending.set(id, { resolve, reject });
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error('The host did not answer.')); }, timeoutMs);
+    pending.set(id, {
+      resolve: (v) => { clearTimeout(timer); resolve(v); },
+      reject: (e) => { clearTimeout(timer); reject(e); },
+    });
     post({ id, method, params: params || {} });
   });
 
@@ -217,12 +222,14 @@ pre.isError { color: var(--danger); }
     const s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
   }
   // CopyButton: "Copied ✓" for 1.8 s, or "Select & copy manually" (and select the text) when copying is blocked
-  function copyButton(label, getValue, selectEl, cls = 'soft') {
+  // beforeSelect runs before the text is selected for a manual copy (e.g. to unmask the token first)
+  function copyButton(label, getValue, selectEl, cls = 'soft', beforeSelect) {
     const span = h('span', { 'aria-live': 'polite' }, label);
     let timer;
     const btn = h('button', { class: cls, onclick: async () => {
       const ok = await copyText(getValue());
       span.textContent = ok ? 'Copied ✓' : 'Select & copy manually';
+      if (!ok && beforeSelect) beforeSelect();
       if (!ok && selectEl) selectText(selectEl);
       clearTimeout(timer); timer = setTimeout(() => { span.textContent = label; }, 1800);
     } }, span);
@@ -254,13 +261,15 @@ pre.isError { color: var(--danger); }
     // recall token: hidden until "Show"
     let shown = false;
     const tokenEl = h('code', { class: 'token' }, '••••••••••');
-    const showBtn = h('button', { class: 'ghost', 'aria-pressed': 'false', onclick: () => {
-      shown = !shown;
+    const setShown = (on) => {
+      shown = on;
       tokenEl.textContent = shown ? sc.delete_token : '••••••••••';
       showBtn.textContent = shown ? 'Hide' : 'Show';
       showBtn.setAttribute('aria-pressed', String(shown));
-    } }, 'Show');
-    const copyTokenBtn = copyButton('Copy', () => sc.delete_token, tokenEl);
+    };
+    const showBtn = h('button', { class: 'ghost', 'aria-pressed': 'false', onclick: () => setShown(!shown) }, 'Show');
+    // if copying is blocked, unmask the token before selecting it, or the user would copy the dots
+    const copyTokenBtn = copyButton('Copy', () => sc.delete_token, tokenEl, 'soft', () => setShown(true));
     const status = h('div', { role: 'status' });
     const deleteBtn = h('button', { class: 'danger', onclick: () => askDelete() }, 'Delete');
     const confirmBox = h('div');

@@ -162,6 +162,31 @@ async def test_send_files_structured_content(fake):
     assert "Code: FIL234" in text_of(sent)  # the text result is unchanged
 
 
+async def test_send_files_keeps_old_text_and_result_key(fake):
+    # Clients that read structured content instead of the text must still get the full
+    # text, under the same "result" key the tool returned before the card existed.
+    async with connect(fake) as client:
+        sent = await client.call_tool(
+            "myobu_send_files", {"files": [{"path": "a.md", "text": "x"}, {"path": ".env", "text": "K=V"}], "passcode": "OLD234"}
+        )
+    text = text_of(sent)
+    sid = sent.structured_content["share_id"]
+    assert text == "\n".join(
+        [
+            "1 file(s) shared: a.md",
+            "Code: OLD234",
+            f"Link: {BASE}/s/{sid}",
+            "Expires: 2026-12-19T00:00:00Z",
+            f"Share id: {sid}",
+            f"Delete token: tok-{sid}",
+            "This server keeps no copy of the share id and delete token. To revoke the share early, call myobu_delete with "
+            "both; tell the user to keep them if they may want to do that from another chat.",
+            "Skipped (looks like a secrets file, not uploaded): .env",
+        ]
+    )
+    assert sent.structured_content["result"] == text
+
+
 async def test_send_files_error_has_no_structured_content(fake):
     async with connect(fake) as client:
         res = await client.call_tool("myobu_send_files", {"files": [{"path": ".env", "text": "K=V"}]})

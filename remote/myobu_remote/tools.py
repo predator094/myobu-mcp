@@ -233,7 +233,9 @@ def register_app_tools(apps: Apps, api: MyobuApi) -> None:
         lines = [f"{len(prepared)} file(s) shared: {', '.join(f.name for f in prepared)}", _sent_summary(code, res)]
         if skipped:
             lines.append(f"Skipped (looks like a secrets file, not uploaded): {', '.join(skipped)}")
+        text = "\n".join(lines)
         card = {
+            "result": text,  # the full text, under the key this tool used before the card existed
             "code": code,
             "url": res.url,
             "expires_at": res.expires_at,
@@ -242,7 +244,7 @@ def register_app_tools(apps: Apps, api: MyobuApi) -> None:
             "files": [{"name": f.name, "size": len(f.data)} for f in prepared],
             "skipped": skipped,
         }
-        return CallToolResult(content=[TextContent(type="text", text="\n".join(lines))], structured_content=card)
+        return CallToolResult(content=[TextContent(type="text", text=text)], structured_content=card)
 
 
 def register_tools(mcp: MCPServer, api: MyobuApi) -> None:
