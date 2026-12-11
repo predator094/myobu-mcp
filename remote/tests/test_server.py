@@ -85,3 +85,27 @@ async def test_server_info_has_logo_and_website():
         assert src.startswith(f"data:{mime};base64,")
         assert base64.b64decode(src.split(",", 1)[1]) == (assets / name).read_bytes()
     assert by_mime["image/png"].sizes == ["180x180"]
+
+
+async def test_send_files_bound_to_card():
+    async with connect() as client:
+        tools = {t.name: t for t in (await client.list_tools()).tools}
+        assert tools["myobu_send_files"].meta["ui"]["resourceUri"] == "ui://myobu/share-card.html"
+        res = await client.read_resource("ui://myobu/share-card.html")
+    assert res.contents[0].mime_type == "text/html;profile=mcp-app"
+    assert "<html" in res.contents[0].text.lower()
+
+
+def test_card_is_self_contained():
+    html = (Path(__file__).resolve().parents[1] / "myobu_remote" / "assets" / "share-card.html").read_text(encoding="utf-8")
+    for needle in (
+        "ui/initialize",
+        "ui/notifications/initialized",
+        "ui/notifications/tool-result",
+        "tools/call",
+        "myobu_delete",
+        "ui/open-link",
+    ):
+        assert needle in html, needle
+    assert "<script src=" not in html  # no external scripts: the card is one file
+    assert len(html.encode("utf-8")) < 40_000

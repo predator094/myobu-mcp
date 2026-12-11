@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="day">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Myobu share card</title>
+<!--
+  Myobu share card (MCP Apps). Shown for myobu_send_files.
+  Look ported from the Myobu web app (HTH_v2 frontend: SentView.tsx, ui.tsx, globals.css).
+  One file, no build step: plain CSS plus a small JSON-RPC bridge to the host over postMessage.
+  Spec: https://github.com/modelcontextprotocol/ext-apps (protocol 2026-01-26).
+-->
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Nunito:wght@400;600;700&display=swap');
+
+/* Theme tokens from globals.css ("day" and "night"; the host only knows light and dark). */
+:root, [data-theme='day'] {
+  --parch:#fbf5e8; --paper2:#efe3c9; --paper3:#e0cfac; --chip:#f1e7d1;
+  --ink:#3d362b; --soft:#6a5e4a; --line:rgba(61,54,43,.18); --accent:#b8472f; --accent2:#8e3322;
+  --danger:#a83e3e; --ember-ink:#9a4a2c; --moss-ink:#53653c; --ring:#a8402a; color-scheme: light;
+}
+[data-theme='night'] {
+  --parch:#2c335c; --paper2:#222949; --paper3:#181d39; --chip:#373f6b;
+  --ink:#f1e8d4; --soft:#b9bdd6; --line:rgba(241,232,212,.16); --accent:#b8472f; --accent2:#7a2e20;
+  --danger:#f2a090; --ember-ink:#f0b98a; --moss-ink:#c3d3a2; --ring:#f0b98a; color-scheme: dark;
+}
+:root {
+  --moss-400:122,139,90; --gold-400:202,168,106; --ember-400:217,143,84; --ember-500:181,100,59;
+  --display:'Fredoka', system-ui, sans-serif; --body:'Nunito', system-ui, sans-serif;
+  /* washi paper grain, as in globals.css */
+  --noise:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='220' height='220'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' seed='4'/><feColorMatrix values='0 0 0 0 .42  0 0 0 0 .35  0 0 0 0 .25  0 0 0 .5 -.18'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; background: transparent; }
+body { font-family: var(--body); color: var(--ink); padding: 4px 16px 18px 4px; -webkit-font-smoothing: antialiased; }
+:focus-visible { outline: 2.5px solid var(--ring); outline-offset: 2px; border-radius: 10px; }
+
+/* the card: stacked washi sheets (.pc-paper + .pc-card) */
+.card {
+  max-width: 520px; padding: 26px 26px 22px; border-radius: 26px;
+  background: var(--parch) var(--noise);
+  box-shadow: 5px 5px 0 var(--paper2), 10px 10px 0 var(--paper3), 0 18px 30px -12px rgba(0,0,0,.28);
+  animation: viewin .4s ease both;
+}
+@media (max-width: 420px) { .card { padding: 20px 18px 18px; } }
+
+/* StatusPill */
+.pill { display: inline-flex; align-items: center; gap: 7px; margin-bottom: 14px; padding: 6px 12px; border-radius: 999px;
+        font-size: 12.5px; font-weight: 700; color: var(--moss-ink); background: rgba(var(--moss-400),.15); }
+.pill::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: rgb(var(--moss-400)); }
+.pill.ember { color: var(--ember-ink); background: rgba(var(--ember-400),.15); }
+.pill.ember::before { background: rgb(var(--ember-400)); }
+
+h1 { margin: 0 0 4px; font: 600 22px/1.25 var(--display); }
+.lede { margin: 0 0 18px; font-size: 14px; line-height: 1.5; color: var(--soft); }
+.label { margin: 0 0 8px; font-size: 11px; font-weight: 700; letter-spacing: 2px; text-transform: uppercase; color: var(--soft); }
+
+/* code block */
+.codebox { margin-bottom: 18px; padding: 20px 18px; border-radius: 18px; text-align: center;
+           border: 2px solid rgba(var(--moss-400),.35);
+           background: linear-gradient(135deg, rgba(var(--moss-400),.13), rgba(var(--gold-400),.16));
+           animation: reveal .55s ease both; }
+.code { display: block; word-break: break-all; font: 700 38px/1.15 var(--display); letter-spacing: 10px; color: var(--ink);
+        animation: pulse 2.2s ease-in-out 3; border-radius: 10px; }
+.code.long { font-size: 20px; letter-spacing: 1px; }
+@media (max-width: 420px) { .code { font-size: 32px; letter-spacing: 7px; } }
+.row { display: flex; justify-content: center; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+
+/* link chip */
+.chip { display: flex; align-items: center; gap: 8px; margin-bottom: 18px; padding: 6px 6px 6px 15px; border-radius: 14px; background: var(--chip); }
+.chip .url { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
+
+/* files (FileRow) */
+.files { list-style: none; margin: 0 0 8px; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; max-height: 292px; overflow-y: auto; }
+.file { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px; background: rgba(var(--gold-400),.12); }
+.glyph { flex: none; width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center; background: rgba(var(--ember-400),.2); }
+.file .meta { min-width: 0; flex: 1; }
+.file .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; font-weight: 600; }
+.file .size { font-size: 12px; color: var(--soft); }
+.skipped { margin: 0 0 18px; font-size: 12.5px; color: var(--soft); }
+.files + .skipped { margin-top: 4px; }
+.spacer { height: 10px; }
+
+/* recall token box */
+.recall { margin-bottom: 18px; padding: 14px 16px; border-radius: 16px; border: 1.5px dashed rgba(var(--ember-500),.4);
+          background: linear-gradient(135deg, rgba(var(--ember-400),.1), rgba(var(--gold-400),.12)); animation: reveal .7s .15s ease both; }
+.recall .title { display: flex; align-items: center; gap: 7px; margin-bottom: 4px; font-size: 11px; font-weight: 700;
+                 letter-spacing: 1px; text-transform: uppercase; color: var(--ember-ink); }
+.recall p { margin: 0 0 8px; font-size: 12px; line-height: 1.4; color: var(--soft); }
+.recall .tokenrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.token { flex: 1; min-width: 0; word-break: break-all; font: 600 16px/1.3 var(--display); letter-spacing: 2px; color: var(--ember-ink); }
+.confirm { margin-top: 12px; padding: 12px; border-radius: 12px; background: rgba(var(--ember-400),.12); text-align: center; }
+.confirm p { margin: 0 0 10px; font-size: 13.5px; font-weight: 600; color: var(--ink); }
+.err { display: flex; gap: 6px; margin: 10px 0 0; font-size: 13px; line-height: 1.4; color: var(--danger); }
+.ok { margin: 10px 0 0; font-size: 12.5px; font-weight: 600; color: var(--moss-ink); }
+
+/* Button (ui.tsx variants) */
+button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; border: 0; cursor: pointer;
+         font: 600 13px/1 var(--display); padding: 9px 14px; border-radius: 11px; transition: all .2s; color: var(--ink); }
+button:disabled { cursor: not-allowed; opacity: .6; }
+.primary { color: #fff; background: var(--accent); box-shadow: 0 4px 0 var(--accent2), 0 10px 20px -8px rgba(0,0,0,.35); font-size: 15px; padding: 13px 20px; border-radius: 14px; }
+.primary:hover:not(:disabled) { filter: brightness(1.1); }
+.primary:active:not(:disabled) { transform: translateY(2px); box-shadow: 0 2px 0 var(--accent2); }
+.soft { background: var(--chip); }
+.soft:hover:not(:disabled) { filter: brightness(.95); }
+.ghost { background: transparent; border: 1.5px solid var(--line); }
+.ghost:hover:not(:disabled) { background: var(--chip); }
+.danger { color: #fff; background: linear-gradient(135deg, #b04848, #8f3434); box-shadow: 0 6px 16px -5px rgba(160,58,58,.45); }
+.danger:hover:not(:disabled) { filter: brightness(1.05); }
+.block { width: 100%; }
+
+/* waiting / plain text */
+.wait { display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 18px 0; }
+.spinner { width: 32px; height: 32px; border-radius: 50%; border: 3px solid rgba(var(--moss-400),.3); border-top-color: rgb(var(--moss-400)); animation: spin .8s linear infinite; }
+.wait p { margin: 0; font: 400 16px var(--display); color: var(--soft); }
+pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: 13px/1.5 ui-monospace, Consolas, monospace; }
+pre.isError { color: var(--danger); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+
+@keyframes viewin { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@keyframes reveal { 0% { opacity: 0; transform: translateY(10px) scale(.96); } 100% { opacity: 1; transform: none; } }
+@keyframes pulse { 0%,100% { box-shadow: 0 0 0 0 rgba(202,168,106,0); } 50% { box-shadow: 0 0 0 7px rgba(202,168,106,.16); } }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
+}
+</style>
+</head>
+<body>
+<main class="card" id="card" aria-live="polite">
+  <div class="wait"><div class="spinner" aria-hidden="true"></div><p>Waiting for the share…</p></div>
+</main>
+
+<script>
+(() => {
+  'use strict';
+  const PROTOCOL_VERSION = '2026-01-26';
+  const card = document.getElementById('card');
+
+  // ── JSON-RPC 2.0 over postMessage to the host ───────────────────────────────
+  let nextId = 1;
+  const pending = new Map();
+  const post = (msg) => window.parent.postMessage({ jsonrpc: '2.0', ...msg }, '*');
+  const notify = (method, params) => post({ method, params: params || {} });
+  // Every request gives up after 20 s, so a host that never answers can't leave the card stuck.
+  const request = (method, params, timeoutMs = 20000) => new Promise((resolve, reject) => {
+    const id = nextId++;
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error('The host did not answer.')); }, timeoutMs);
+    pending.set(id, {
+      resolve: (v) => { clearTimeout(timer); resolve(v); },
+      reject: (e) => { clearTimeout(timer); reject(e); },
+    });
+    post({ id, method, params: params || {} });
+  });
+
+  window.addEventListener('message', (event) => {
+    if (event.source !== window.parent) return;
+    const msg = event.data;
+    if (!msg || msg.jsonrpc !== '2.0') return;
+    if (msg.method === undefined && pending.has(msg.id)) {          // a reply to our request
+      const p = pending.get(msg.id); pending.delete(msg.id);
+      if (msg.error) p.reject(new Error(msg.error.message || 'Request failed')); else p.resolve(msg.result);
+      return;
+    }
+    if (msg.method === 'ui/notifications/tool-result') render(msg.params || {});
+    else if (msg.method === 'ui/notifications/host-context-changed') applyTheme((msg.params || {}).theme);
+    if (msg.id !== undefined && msg.method) post({ id: msg.id, result: {} });   // ping, ui/resource-teardown, …
+  });
+
+  function applyTheme(theme) {
+    if (theme === 'dark') document.documentElement.dataset.theme = 'night';
+    else if (theme === 'light') document.documentElement.dataset.theme = 'day';
+  }
+
+  // ── small helpers ────────────────────────────────────────────────────────────
+  function h(tag, attrs, ...kids) {                      // text always via textContent: no HTML injection
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (k === 'class') el.className = v;
+      else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+      else if (v !== false && v != null) el.setAttribute(k, v === true ? '' : v);
+    }
+    for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+    return el;
+  }
+  const svg = (markup, size) => {
+    const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('width', size); s.setAttribute('height', size);
+    s.setAttribute('fill', 'none'); s.setAttribute('aria-hidden', 'true'); s.innerHTML = markup;   // static markup only
+    return s;
+  };
+  const fileIcon = () => svg('<path d="M14 3v5h5" stroke="#b96f4c" stroke-width="2" stroke-linejoin="round"/><path d="M14 3H6v18h12V8l-4-5z" stroke="#b96f4c" stroke-width="2" stroke-linejoin="round"/>', 16);
+  const starIcon = () => svg('<path d="M12 2l2.5 5 5.5.8-4 3.9.9 5.5L12 20l-4.9 2.6.9-5.5-4-3.9 5.5-.8L12 2z" fill="#caa86a"/>', 13);
+  const errIcon = () => svg('<circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2"/><path d="M12 7.5v5.5M12 16.5v.01" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>', 15);
+
+  function humanSize(n) {
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  }
+  function fadesIn(iso) {
+    const ms = Date.parse(iso) - Date.now();
+    if (!(ms > 0)) return 'has faded';
+    const min = Math.round(ms / 60000);
+    if (min < 60) return `fades in ${Math.max(min, 1)} min`;
+    const hrs = Math.round(min / 60);
+    if (hrs < 48) return `fades in ${hrs} h`;
+    return `fades in ${Math.round(hrs / 24)} d`;
+  }
+
+  async function copyText(value) {
+    try { await navigator.clipboard.writeText(value); return true; } catch { /* not granted: try the old way */ }
+    try {
+      const ta = h('textarea', { readonly: true, style: 'position:fixed;opacity:0' }); ta.value = value;
+      document.body.append(ta); ta.select();
+      const ok = document.execCommand('copy'); ta.remove(); return ok;
+    } catch { return false; }
+  }
+  function selectText(el) {
+    const r = document.createRange(); r.selectNodeContents(el);
+    const s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
+  }
+  // CopyButton: "Copied ✓" for 1.8 s, or "Select & copy manually" (and select the text) when copying is blocked
+  // beforeSelect runs before the text is selected for a manual copy (e.g. to unmask the token first)
+  function copyButton(label, getValue, selectEl, cls = 'soft', beforeSelect) {
+    const span = h('span', { 'aria-live': 'polite' }, label);
+    let timer;
+    const btn = h('button', { class: cls, onclick: async () => {
+      const ok = await copyText(getValue());
+      span.textContent = ok ? 'Copied ✓' : 'Select & copy manually';
+      if (!ok && beforeSelect) beforeSelect();
+      if (!ok && selectEl) selectText(selectEl);
+      clearTimeout(timer); timer = setTimeout(() => { span.textContent = label; }, 1800);
+    } }, span);
+    return btn;
+  }
+
+  // ── rendering ────────────────────────────────────────────────────────────────
+  function render(result) {
+    const sc = result.structuredContent;
+    if (result.isError || !sc || !sc.code) {               // errors and older results: show the text as is
+      const text = (result.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n') || 'No result.';
+      card.replaceChildren(h('pre', { class: result.isError ? 'isError' : '' }, text));
+      return;
+    }
+    const pill = h('div', { class: 'pill' }, `Delivered · ${fadesIn(sc.expires_at)}`);
+    setInterval(() => { if (!pill.classList.contains('ember')) pill.textContent = `Delivered · ${fadesIn(sc.expires_at)}`; }, 60000);
+
+    const heading = h('h1', {}, "Myobu's waiting at the other end.");
+    const lede = h('p', { class: 'lede' }, 'Give the recipient this code. They open Myobu, choose ', h('b', {}, 'Receive'), ', and type it in — or just send them the link.');
+    const codeEl = h('code',{ class: 'code' + (sc.code.length > 8 ? ' long' : '') }, sc.code);
+    const urlEl = h('span', { class: 'url', title: sc.url }, sc.url);
+
+    const files = (sc.files || []).map((f) => h('li', { class: 'file' },
+      h('div', { class: 'glyph', 'aria-hidden': 'true' }, fileIcon()),
+      h('div', { class: 'meta' }, h('div', { class: 'name', title: f.name }, f.name), h('div', { class: 'size' }, humanSize(f.size)))));
+    const skipped = (sc.skipped || []).length
+      ? h('p', { class: 'skipped' }, `Skipped (looks like a secret): ${sc.skipped.join(', ')}`) : null;
+
+    // recall token: hidden until "Show"
+    let shown = false;
+    const tokenEl = h('code', { class: 'token' }, '••••••••••');
+    const setShown = (on) => {
+      shown = on;
+      tokenEl.textContent = shown ? sc.delete_token : '••••••••••';
+      showBtn.textContent = shown ? 'Hide' : 'Show';
+      showBtn.setAttribute('aria-pressed', String(shown));
+    };
+    const showBtn = h('button', { class: 'ghost', 'aria-pressed': 'false', onclick: () => setShown(!shown) }, 'Show');
+    // if copying is blocked, unmask the token before selecting it, or the user would copy the dots
+    const copyTokenBtn = copyButton('Copy', () => sc.delete_token, tokenEl, 'soft', () => setShown(true));
+    const status = h('div', { role: 'status' });
+    const deleteBtn = h('button', { class: 'danger', onclick: () => askDelete() }, 'Delete');
+    const confirmBox = h('div');
+
+    function askDelete() {
+      status.replaceChildren();
+      const yes = h('button', { class: 'danger', onclick: () => doDelete(yes, no) }, 'Delete');
+      const no = h('button', { class: 'ghost', onclick: () => { confirmBox.replaceChildren(); deleteBtn.focus(); } }, 'Cancel');
+      confirmBox.replaceChildren(h('div', { class: 'confirm', role: 'alertdialog', 'aria-labelledby': 'del-q' },
+        h('p', { id: 'del-q' }, "Delete this share for everyone? This can't be undone."), h('div', { class: 'row' }, yes, no)));
+      no.focus();
+    }
+    async function doDelete(yes, no) {
+      yes.disabled = no.disabled = true; yes.textContent = 'Deleting…';
+      try {
+        const res = await request('tools/call', { name: 'myobu_delete', arguments: { share_id: sc.share_id, delete_token: sc.delete_token } });
+        const text = (res.content || []).map((c) => c.text || '').join('\n');
+        if (res.isError) throw new Error(text || 'Delete failed.');
+        confirmBox.replaceChildren();
+        pill.className = 'pill ember'; pill.textContent = 'Deleted';
+        heading.textContent = 'This share is deleted.';
+        lede.textContent = 'The code and the link no longer work. The files are gone from Myobu.';
+        for (const b of [deleteBtn, copyTokenBtn, showBtn, openBtn]) b.disabled = true;
+        status.replaceChildren(h('p', { class: 'ok' }, `✓ ${text || 'Deleted.'}`));
+      } catch (err) {
+        confirmBox.replaceChildren();
+        status.replaceChildren(h('p', { class: 'err' }, errIcon(), h('span', {}, `Couldn't delete the share: ${String(err.message || err).replace(/^Error executing tool \w+: /, '')}`)));
+      }
+    }
+
+    const openBtn = h('button', { class: 'primary block', onclick: async () => {
+      try { await request('ui/open-link', { url: sc.url }); }
+      catch (err) { status.replaceChildren(h('p', { class: 'err' }, errIcon(), h('span', {}, `Couldn't open the link: ${err.message}`))); }
+    } }, 'Open on Myobu ', h('span', { 'aria-hidden': 'true' }, '→'));
+
+    card.replaceChildren(
+      pill,
+      heading,
+      lede,
+      h('div', { class: 'codebox' },
+        h('div', { class: 'label' }, 'Your access code'), codeEl,
+        h('div', { class: 'row' }, copyButton('Copy code', () => sc.code, codeEl))),
+      h('p', { class: 'label' }, 'Or share the direct link'),
+      h('div', { class: 'chip' }, urlEl, copyButton('Copy link', () => sc.url, urlEl)),
+      h('p', { class: 'label' }, `${files.length} file${files.length === 1 ? '' : 's'} in this share`),
+      h('ul', { class: 'files' }, files),
+      skipped || h('div', { class: 'spacer' }),
+      h('div', { class: 'recall' },
+        h('div', { class: 'title' }, starIcon(), 'Recall token — for you, not the recipient'),
+        h('p', {}, 'Lets you delete this share before it fades. Keep it private.'),
+        h('div', { class: 'tokenrow' }, tokenEl, showBtn, copyTokenBtn, deleteBtn),
+        confirmBox, status),
+      openBtn,
+    );
+  }
+
+  // keep the host's frame the height of the card
+  new ResizeObserver(() => {
+    notify('ui/notifications/size-changed', { width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight });
+  }).observe(document.body);
+
+  // handshake: ui/initialize → (reply) → ui/notifications/initialized
+  request('ui/initialize', { appInfo: { name: 'myobu-share-card', version: '0.1.0' }, appCapabilities: {}, protocolVersion: PROTOCOL_VERSION })
+    .then((res) => { applyTheme(res && res.hostContext && res.hostContext.theme); notify('ui/notifications/initialized'); })
+    .catch((err) => card.replaceChildren(h('pre', { class: 'isError' }, `Could not connect to the host: ${err.message}`)));
+})();
+</script>
+</body>
+</html>
