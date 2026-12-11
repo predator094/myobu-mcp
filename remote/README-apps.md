@@ -34,10 +34,25 @@ These are real shares on Myobu: delete them from the card when done.
 
 ## Claude Desktop
 
-Add to `claude_desktop_config.json` (`%APPDATA%\Claude\` on Windows), with the server running:
+Add to `claude_desktop_config.json`, with the server running. On Windows it lives in
+`%APPDATA%\Claude\` for the installer build, and in
+`%LOCALAPPDATA%\Claude-Data\claude_<id>\` for the Microsoft Store build:
 
 ```json
 { "mcpServers": { "myobu-remote": { "command": "npx", "args": ["-y", "mcp-remote", "http://127.0.0.1:8000/mcp"] } } }
 ```
 
 Restart Claude Desktop and ask it to send a small file via Myobu.
+
+Fully quit Claude Desktop from the tray before reopening it.
+
+## Where the card shows
+
+| Host | Card |
+|---|---|
+| Claude Desktop, chat | Yes |
+| Claude Desktop, Code tab | Yes |
+| Claude Code in VS Code | No: the text result only |
+
+If a local `myobu` server is also installed, its `myobu_send_files` has the same name and no card.
+Ask for `myobu-remote` by name, or turn the local one off.
