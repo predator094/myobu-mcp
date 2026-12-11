@@ -1,9 +1,13 @@
 [project]
 name = "myobu-remote"
 version = "0.0.1"
-description = "Hosted Myobu MCP server (Step 0: serves the myobu-handoff skill)"
+description = "Hosted Myobu MCP server (the myobu-handoff skill and context save/load tools)"
 requires-python = ">=3.11"
-dependencies = ["mcp", "pyyaml>=6"]
+dependencies = [
+    "httpx2==2.18.1",
+    "mcp",
+    "pyyaml>=6",
+]
 
 [dependency-groups]
 dev = [

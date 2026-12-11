@@ -7,7 +7,10 @@ description: Save the current working context (summary, decisions, files) to Myo
 
 Myobu moves working context between agent sessions. A **context bundle** is a note
 (`myobu-context.md`) plus any files, stored on Myobu behind a 6-character code.
-The `myobu` MCP server's tools do the transfer; this skill is how to use them well.
+The Myobu MCP server's tools (`myobu_save_context`, `myobu_load_context`) do the
+transfer; this skill is how to use them well. A local server takes file paths and
+restores files to disk; a remote one cannot see your disk, so it takes each file's
+content and returns loaded files in its result. Follow the tool's own schema.
 
 ## Saving a context ("save this", "hand off", "continue in another session")
 
@@ -25,7 +28,8 @@ The `myobu` MCP server's tools do the transfer; this skill is how to use them we
 4. Call **`myobu_save_context`** with `title`, `context_markdown`, `files`.
 5. **Report** the code, the expiry, and how to resume:
    in the other session say *"load Myobu context CODE"*. Mention that anyone with
-   the code can read it until it expires, and that `myobu_delete` revokes it.
+   the code can read it until it expires, and how to revoke it: `myobu_delete`
+   on a local server, or the delete token the save returned on a remote one.
 
 ## Loading a context ("load Myobu context K7Q2MX")
 

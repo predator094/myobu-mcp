@@ -545,6 +545,7 @@ name = "myobu-remote"
 version = "0.0.1"
 source = { editable = "." }
 dependencies = [
+    { name = "httpx2" },
     { name = "mcp" },
     { name = "pyyaml" },
 ]
@@ -560,6 +561,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "httpx2", specifier = "==2.18.1" },
     { name = "mcp", git = "https://github.com/modelcontextprotocol/python-sdk?rev=77001c96f9507be0f4d009b83210a384a5e08bda" },
     { name = "pyyaml", specifier = ">=6" },
 ]
