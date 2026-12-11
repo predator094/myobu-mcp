@@ -1,0 +1,25 @@
+[project]
+name = "myobu-remote"
+version = "0.0.1"
+description = "Hosted Myobu MCP server (Step 0: serves the myobu-handoff skill)"
+requires-python = ">=3.11"
+dependencies = ["mcp", "pyyaml>=6"]
+
+[dependency-groups]
+dev = ["pytest>=8", "anyio>=4"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["myobu_remote"]
+
+# Skills is only on the SDK's GitHub main, not on PyPI yet, so we pin one exact commit.
+# mcp depends on mcp-types, which lives in a subfolder of the same repo.
+[tool.uv.sources]
+mcp = { git = "https://github.com/modelcontextprotocol/python-sdk", rev = "77001c96f9507be0f4d009b83210a384a5e08bda" }
+mcp-types = { git = "https://github.com/modelcontextprotocol/python-sdk", rev = "77001c96f9507be0f4d009b83210a384a5e08bda", subdirectory = "src/mcp-types" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

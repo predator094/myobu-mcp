@@ -1,2 +1,7 @@
 node_modules/
 myobu-received/
+
+# Python (remote/)
+remote/.venv/
+__pycache__/
+.pytest_cache/
