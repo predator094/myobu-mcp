@@ -1,0 +1,14 @@
+.git
+.github
+node_modules
+myobu-received
+**/.venv
+**/__pycache__
+**/.pytest_cache
+remote/tests
+remote/learn
+docs
+test
+lib
+*.mjs
+package*.json

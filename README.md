@@ -20,6 +20,16 @@ These results come from testing each client with a probe server. Skills only rea
 
 The tool descriptions repeat the key rules, so clients that get no skill still behave correctly.
 
+## Hosted server (Python, `remote/`)
+
+The Python server in `remote/` is hosted for anyone at **`https://myobu.pred8ar.in/mcp`** (Streamable HTTP, stateless). Connect with:
+
+```sh
+claude mcp add --transport http myobu https://myobu.pred8ar.in/mcp
+```
+
+Deploy follows the same setup as the other pred8ar.in projects: a push to `main` runs `.github/workflows/deploy.yml`, which SSHes to the server, pulls `/root/scripts/myobu-mcp` and runs `docker compose up -d --build`. The container listens on `127.0.0.1:8002`; host nginx proxies `/mcp` to it (`nginx/mcp.location.conf`). The workflow needs the repo secrets `SSH_HOST` and `SSH_PRIVATE_KEY`.
+
 ## Setup
 
 Requires Node 20 or later.

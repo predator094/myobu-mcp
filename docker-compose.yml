@@ -1,0 +1,14 @@
+services:
+  mcp:
+    build: .
+    restart: unless-stopped
+    environment:
+      - MYOBU_API_BASE=${MYOBU_API_BASE:-https://myobu.pred8ar.in}
+    ports:
+      - "127.0.0.1:8002:8000"
+    healthcheck:
+      # python, not curl: the slim image doesn't ship curl. Any HTTP answer means it's up.
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('localhost', 8000), 4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
