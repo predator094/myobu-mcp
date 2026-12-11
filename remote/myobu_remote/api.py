@@ -105,6 +105,29 @@ class MyobuApi:
     def _passcode_headers(passcode: str | None) -> dict[str, str]:
         return {"X-Passcode": passcode} if passcode else {}
 
+    async def create_text_share(self, content: str, *, expires_in: int, one_time: bool, passcode: str) -> CreatedShare:
+        async with self._client() as client:
+            data = await self._request(
+                client,
+                "POST",
+                "/api/shares/text",
+                json={"content": content, "expires_in": expires_in, "passcode": passcode, "one_time": one_time},
+            )
+        return CreatedShare(data["share_id"], data["delete_token"], data["url"], to_utc_iso(data.get("expires_at")))
+
+    async def get_text(self, share_id: str, passcode: str | None) -> str:
+        async with self._client() as client:
+            data = await self._request(
+                client, "GET", f"/api/shares/{quote(share_id, safe='')}/text", headers=self._passcode_headers(passcode)
+            )
+        return data["content"]
+
+    async def delete_share(self, share_id: str, delete_token: str) -> None:
+        async with self._client() as client:
+            await self._request(
+                client, "DELETE", f"/api/shares/{quote(share_id, safe='')}", headers={"X-Delete-Token": delete_token}
+            )
+
     async def create_files_share(self, files: list[UploadFile], *, expires_in: int, passcode: str) -> CreatedShare:
         async with self._client() as client:
             init = await self._request(

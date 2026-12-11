@@ -1,5 +1,5 @@
-"""The Myobu MCP server: the myobu-handoff skill, plus the context tools it uses
-(myobu_save_context, myobu_load_context; see context_tools.py).
+"""The Myobu MCP server: the myobu-handoff skill, plus the Myobu tools
+(save/load context, send, receive, delete; see tools.py).
 
 How a client gets a skill over MCP (SEP-2640, extension `io.modelcontextprotocol/skills`):
 
@@ -34,7 +34,7 @@ from mcp.shared.skills import (
 from mcp.types import INVALID_PARAMS, Resource
 
 from myobu_remote.api import MyobuApi
-from myobu_remote.context_tools import register_context_tools
+from myobu_remote.tools import register_tools
 from myobu_remote.skills_provider import load_skills
 
 # Logs which skills request came in, so you can see what a client actually asks for.
@@ -93,5 +93,5 @@ def build_server(skills_root: Path, api: MyobuApi | None = None) -> MCPServer:
     )
     for f in files.values():
         mcp.add_resource(TextResource(uri=f.uri, name=f.rel_path, mime_type=f.mime_type, text=f.text))
-    register_context_tools(mcp, api or MyobuApi())
+    register_tools(mcp, api or MyobuApi())
     return mcp

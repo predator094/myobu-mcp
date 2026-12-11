@@ -1,4 +1,4 @@
-"""myobu_save_context / myobu_load_context against a fake Myobu backend (no network)."""
+"""The Myobu tools against a fake Myobu backend (no network)."""
 
 import base64
 import json
@@ -25,10 +25,10 @@ def anyio_backend():
 
 
 class FakeMyobu:
-    """Just enough of the share API: init, upload, confirm, lookup, meta, download."""
+    """Just enough of the share API: text, init, upload, confirm, lookup, meta, download, delete."""
 
     def __init__(self):
-        self.shares: dict[str, dict] = {}  # share_id -> {passcode, files: [{file_id, name, data}]}
+        self.shares: dict[str, dict] = {}  # share_id -> {type, passcode, one_time, token, files | content}
         self.blobs: dict[str, bytes] = {}
         self.n = 0
 
@@ -38,11 +38,29 @@ class FakeMyobu:
 
     def handler(self, req: httpx2.Request) -> httpx2.Response:
         path, m = req.url.path, req.method
+        if m == "POST" and path == "/api/shares/text":
+            body = json.loads(req.content)
+            sid = self._id("S")
+            self.shares[sid] = {"type": "text", "passcode": body["passcode"], "one_time": body["one_time"], "token": "tok-" + sid, "content": body["content"]}
+            return httpx2.Response(200, json={"share_id": sid, "delete_token": "tok-" + sid, "url": f"{BASE}/s/{sid}", "expires_at": "2026-12-13T00:00:00"})
+        if m == "GET" and (hit := re.fullmatch(r"/api/shares/(\w+)/text", path)):
+            share = self.shares[hit[1]]
+            if share["one_time"]:
+                del self.shares[hit[1]]
+            return httpx2.Response(200, json={"content": share["content"]})
+        if m == "DELETE" and (hit := re.fullmatch(r"/api/shares/(\w+)", path)):
+            share = self.shares.get(hit[1])
+            if share is None:
+                return httpx2.Response(404, json={"detail": "not found"})
+            if req.headers.get("X-Delete-Token") != share["token"]:
+                return httpx2.Response(403, json={"detail": "bad token"})
+            del self.shares[hit[1]]
+            return httpx2.Response(204)
         if m == "POST" and path == "/api/shares/init":
             body = json.loads(req.content)
             sid = self._id("S")
             files = [{"file_id": self._id("F"), "name": f["name"]} for f in body["file_metadata"]]
-            self.shares[sid] = {"passcode": body["passcode"], "files": files}
+            self.shares[sid] = {"type": "files", "passcode": body["passcode"], "one_time": False, "token": "tok-" + sid, "files": files}
             urls = [{"file_id": f["file_id"], "url": f"https://storage.test/{f['file_id']}"} for f in files]
             return httpx2.Response(200, json={"share_id": sid, "delete_token": "tok-" + sid, "upload_urls": urls})
         if m == "PUT" and req.url.host == "storage.test":
@@ -65,8 +83,10 @@ class FakeMyobu:
                 return httpx2.Response(401, json={"detail": "passcode"})
             if hit[3]:
                 return httpx2.Response(200, json={"url": f"https://storage.test/{hit[3]}"})
-            files = [{"file_id": f["file_id"], "name": f["name"]} for f in share["files"]]
-            return httpx2.Response(200, json={"type": "files", "files": files, "expires_at": "2026-12-19T00:00:00"})
+            meta = {"type": share["type"], "one_time": share["one_time"], "expires_at": "2026-12-19T00:00:00"}
+            if share["type"] == "files":
+                meta["files"] = [{"file_id": f["file_id"], "name": f["name"]} for f in share["files"]]
+            return httpx2.Response(200, json=meta)
         return httpx2.Response(500, json={"detail": f"fake has no route {m} {path}"})
 
 
@@ -87,7 +107,87 @@ def text_of(result) -> str:
 async def test_tools_are_listed(fake):
     async with connect(fake) as client:
         names = {t.name for t in (await client.list_tools()).tools}
-    assert {"myobu_save_context", "myobu_load_context"} <= names
+    assert names == {
+        "myobu_save_context",
+        "myobu_load_context",
+        "myobu_send_text",
+        "myobu_send_files",
+        "myobu_receive",
+        "myobu_delete",
+    }  # no myobu_list_sent: a remote server keeps no ledger
+
+
+async def test_send_text_then_receive(fake):
+    async with connect(fake) as client:
+        sent = await client.call_tool("myobu_send_text", {"content": "hello there", "passcode": "TXT234", "one_time": True})
+        assert not sent.is_error, text_of(sent)
+        assert "one-time" in text_of(sent) and "Delete token: tok-" in text_of(sent)
+        got = await client.call_tool("myobu_receive", {"code_or_url": "TXT234"})
+        assert not got.is_error, text_of(got)
+        assert text_of(got).endswith("\n\nhello there")
+        assert "one-time: now deleted" in text_of(got)
+        again = await client.call_tool("myobu_receive", {"code_or_url": "TXT234"})
+    assert again.is_error and "No share found" in text_of(again)
+
+
+async def test_send_files_then_receive(fake):
+    async with connect(fake) as client:
+        sent = await client.call_tool(
+            "myobu_send_files",
+            {"files": [{"path": "a/notes.md", "text": "# hi\n"}, {"path": "pic.png", "base64": base64.b64encode(b"\x00\xff").decode()}], "passcode": "FIL234"},
+        )
+        assert not sent.is_error, text_of(sent)
+        assert "2 file(s) shared: notes.md, pic.png" in text_of(sent)
+        got = await client.call_tool("myobu_receive", {"code_or_url": "FIL234"})
+    body = text_of(got)
+    assert "Myobu files share: 2 file(s)" in body
+    assert "----- file: notes.md -----\n# hi" in body
+    assert "pic.png (2 bytes, binary, download from the link)" in body
+
+
+async def test_send_files_only_secrets_is_error(fake):
+    async with connect(fake) as client:
+        res = await client.call_tool("myobu_send_files", {"files": [{"path": ".env", "text": "K=V"}]})
+    assert res.is_error and "Nothing to send" in text_of(res)
+    assert not fake.shares
+
+
+async def test_receive_opens_a_bundle(fake):
+    async with connect(fake) as client:
+        await client.call_tool("myobu_save_context", {"title": "t", "context_markdown": "the note", "passcode": "BUN234"})
+        got = await client.call_tool("myobu_receive", {"code_or_url": "BUN234"})
+    assert "Myobu CONTEXT BUNDLE" in text_of(got) and "the note" in text_of(got)
+
+
+async def test_load_context_refuses_plain_share(fake):
+    async with connect(fake) as client:
+        await client.call_tool("myobu_send_text", {"content": "x", "passcode": "PLN234"})
+        res = await client.call_tool("myobu_load_context", {"code": "PLN234"})
+    assert res.is_error and "myobu_receive" in text_of(res)
+
+
+async def test_delete(fake):
+    async with connect(fake) as client:
+        sent = await client.call_tool("myobu_send_text", {"content": "x"})
+        sid = re.search(r"Share id: (\S+)", text_of(sent))[1]
+        token = re.search(r"Delete token: (\S+)", text_of(sent))[1]
+
+        wrong = await client.call_tool("myobu_delete", {"share_id": sid, "delete_token": "nope"})
+        assert wrong.is_error and "rejected" in text_of(wrong)
+        assert sid in fake.shares
+
+        ok = await client.call_tool("myobu_delete", {"share_id": sid, "delete_token": token})
+        assert not ok.is_error and f"Deleted share {sid}" in text_of(ok)
+        assert sid not in fake.shares
+
+        gone = await client.call_tool("myobu_delete", {"share_id": sid, "delete_token": token})
+    assert not gone.is_error and "already gone" in text_of(gone)
+
+
+async def test_delete_validates_share_id(fake):
+    async with connect(fake) as client:
+        res = await client.call_tool("myobu_delete", {"share_id": "../x", "delete_token": "t"})
+    assert res.is_error
 
 
 async def test_save_then_load_round_trip(fake):

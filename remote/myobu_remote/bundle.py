@@ -75,8 +75,11 @@ class BundleFile:
     mime: str
 
 
-def prepare_files(items: list[tuple[str, bytes]], reserved: int = 0) -> tuple[list[BundleFile], list[str]]:
-    """Check (path, bytes) pairs and give each a unique upload name. Returns (files, skipped paths)."""
+def prepare_files(items: list[tuple[str, bytes]], reserved: int = 0, max_files: int = MAX_FILES - 2) -> tuple[list[BundleFile], list[str]]:
+    """Check (path, bytes) pairs and give each a unique upload name. Returns (files, skipped paths).
+
+    The bundle file names are always taken, so a plain share can never pass for a context bundle.
+    """
     files: list[BundleFile] = []
     skipped: list[str] = []
     taken = {CONTEXT_NAME.lower(), MANIFEST_NAME.lower()}
@@ -102,8 +105,8 @@ def prepare_files(items: list[tuple[str, bytes]], reserved: int = 0) -> tuple[li
             unique, n = f"{stem} ({n}){ext}", n + 1
         taken.add(unique.lower())
         files.append(BundleFile(unique, rel, data, mime_of(name)))
-    if len(files) + 2 > MAX_FILES:
-        raise FileProblem(f"At most {MAX_FILES - 2} files per context bundle.")
+    if len(files) > max_files:
+        raise FileProblem(f"At most {max_files} files per share.")
     return files, skipped
 
 

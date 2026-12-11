@@ -44,6 +44,9 @@ content and returns loaded files in its result. Follow the tool's own schema.
 ## Plain sharing
 
 - Text: `myobu_send_text`; files: `myobu_send_files`; open any code or link: `myobu_receive`.
-- `myobu_list_sent` shows what this machine shared; `myobu_delete` revokes one.
+- `myobu_delete` revokes a share. On a local server it finds the share by code in
+  the list `myobu_list_sent` shows; a remote server keeps no list, so pass the
+  share id and delete token the send or save returned (find them earlier in the
+  chat, or ask the user).
 - Shares are protected only by their code, with no encryption yet: do not use
   Myobu for secrets.
