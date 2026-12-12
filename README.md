@@ -28,6 +28,14 @@ The Python server in `remote/` is hosted for anyone at **`https://myobu.pred8ar.
 claude mcp add --transport http myobu https://myobu.pred8ar.in/mcp
 ```
 
+A hosted server can't read the user's disk, so `myobu_send_files` takes file contents in the tool call. That works only for small files, because every byte (base64 for binary) has to fit in the call. For larger or binary files the hosted server has a direct upload that keeps the bytes out of the call and off this server:
+
+1. `myobu_begin_upload` takes paths and exact sizes and returns one `curl` command per file. Each command uploads to a presigned S3 URL, with the size and type signed into it.
+2. The agent runs the commands in its shell, and the file goes straight to S3.
+3. `myobu_finish_upload` takes the ticket from step 1; the backend checks each file in storage and makes the share live. It's safe to call again after a partial upload.
+
+On claude.ai the code sandbox can only reach allowlisted hosts: add `myobu.s3.ap-south-1.amazonaws.com` under Settings > Capabilities.
+
 Deploy follows the same setup as the other pred8ar.in projects: a push to `main` runs `.github/workflows/deploy.yml`, which SSHes to the server, pulls `/root/scripts/myobu-mcp` and runs `docker compose up -d --build`. The container listens on `127.0.0.1:8002`; host nginx proxies `/mcp` to it (`nginx/mcp.location.conf`). The workflow needs the repo secrets `SSH_HOST` and `SSH_PRIVATE_KEY`.
 
 ## Setup
@@ -89,7 +97,7 @@ A bundle is an ordinary Myobu files share containing these files:
 ## Limits and known gaps (v0.1, functionality first)
 
 - **No encryption.** Anyone with a code can read the share until it expires. Don't share secrets.
-- **No client-side rate limiting.** The backend allows 10 new shares per hour per IP, and the tools report a 429 clearly.
+- **No client-side rate limiting.** The backend allows 10 new shares per hour per IP, and the tools report a 429 clearly. All users of the hosted server share its one IP, so they share that limit too.
 - **No one-time option for file shares or bundles.** The backend deletes a one-time files share at the first file download.
 - **Codes are not guaranteed unique** on the backend. With 32^6 possible codes, a collision is unlikely.
 - **Received files never overwrite existing ones.** A name that already exists gets a ` (2)` suffix.

@@ -12,9 +12,13 @@ from __future__ import annotations
 import base64
 import binascii
 import functools
+import json
 import logging
 import re
+import shlex
+from dataclasses import dataclass
 from typing import Annotated, Any
+from urllib.parse import urlsplit
 
 from mcp.server.apps import Apps
 from mcp.server.mcpserver import MCPServer
@@ -30,6 +34,7 @@ from myobu_remote.bundle import (
     FileProblem,
     build_bundle,
     parse_manifest,
+    plan_files,
     prepare_files,
     sha256,
 )
@@ -204,6 +209,77 @@ def _tool_errors(fn):
     return wrapped
 
 
+def _files_shared(code: str, res: CreatedShare, files: list[tuple[str, int]], skipped: list[str]) -> CallToolResult:
+    """The text result plus the share card's structured content, for a live files share."""
+    lines = [f"{len(files)} file(s) shared: {', '.join(name for name, _ in files)}", _sent_summary(code, res)]
+    if skipped:
+        lines.append(f"Skipped (looks like a secrets file, not uploaded): {', '.join(skipped)}")
+    text = "\n".join(lines)
+    card = {
+        "result": text,  # the full text, under the key send_files used before the card existed
+        "code": code,
+        "url": res.url,
+        "expires_at": res.expires_at,
+        "share_id": res.share_id,
+        "delete_token": res.delete_token,
+        "files": [{"name": name, "size": size} for name, size in files],
+        "skipped": skipped,
+    }
+    return CallToolResult(content=[TextContent(type="text", text=text)], structured_content=card)
+
+
+# ── Direct upload ticket ─────────────────────────────────────────────────────
+# The server keeps no state, so begin_upload hands everything finish_upload needs to the
+# model as one opaque string. Nothing in it is secret from the model (it sees the code and
+# delete token anyway) and nothing in it grants access: confirm and the share's live check
+# are done by the backend, which validates the share id and file ids itself.
+
+TICKET_PREFIX = "mu1."
+
+
+@dataclass
+class _Ticket:
+    share_id: str
+    code: str
+    delete_token: str
+    files: list[tuple[int | str, str, int]]  # (file_id as the backend gave it, upload name, size)
+    skipped: list[str]
+
+
+def _make_ticket(t: _Ticket) -> str:
+    raw = json.dumps({"s": t.share_id, "c": t.code, "d": t.delete_token, "f": t.files, "k": t.skipped}, separators=(",", ":"))
+    return TICKET_PREFIX + base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
+
+
+def _file_id(value: Any) -> int | str:
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise TypeError("file id")
+    return value
+
+
+def _read_ticket(ticket: str) -> _Ticket:
+    bad = FileProblem("Not a valid upload_ticket: pass the upload_ticket from myobu_begin_upload unchanged.")
+    ticket = ticket.strip()
+    if not ticket.startswith(TICKET_PREFIX):
+        raise bad
+    body = ticket[len(TICKET_PREFIX) :]
+    try:
+        d = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+        t = _Ticket(
+            str(d["s"]), str(d["c"]), str(d["d"]), [(_file_id(i), str(n), int(s)) for i, n, s in d["f"]], [str(k) for k in d["k"]]
+        )
+    except (ValueError, KeyError, TypeError, binascii.Error) as err:
+        raise bad from err
+    if not re.fullmatch(r"[0-9A-Za-z]{12}", t.share_id) or not t.files:
+        raise bad
+    return t
+
+
+class UploadIn(BaseModel):
+    path: str = Field(min_length=1, description="The file's path where you will run curl, e.g. /mnt/user-data/uploads/photo.jpg. Its base name becomes the file name.")
+    size: int = Field(gt=0, description="The file's exact size in bytes, e.g. from `wc -c < FILE`. Storage refuses any other size.")
+
+
 def register_app_tools(apps: Apps, api: MyobuApi) -> None:
     """Tools that come with a card (MCP Apps). Must run before MCPServer(extensions=[apps])."""
 
@@ -213,9 +289,11 @@ def register_app_tools(apps: Apps, api: MyobuApi) -> None:
         title="Send files via Myobu",
         description=(
             "Upload files as one Myobu share and get a short code plus a link. This server cannot read your disk: pass each "
-            "file's content (text, or base64 for binary files) with its path. Max 100 files and 100 MB in total; executables "
-            "and scripts (.exe, .sh, .ps1, .bat, ...) are refused. Secret-looking files (.env, keys, credentials) are skipped "
-            "automatically; never send secrets in other files either."
+            "file's content (text, or base64 for binary files) with its path. Every byte passes through this call, so use it "
+            "only for small files (up to about 50 KB in total). For larger or binary files (images, PDFs, archives), if you "
+            "can run shell commands, use myobu_begin_upload instead. Max 100 files; executables and scripts (.exe, .sh, .ps1, "
+            ".bat, ...) are refused. Secret-looking files (.env, keys, credentials) are skipped automatically; never send "
+            "secrets in other files either."
         ),
     )
     @_tool_errors
@@ -230,21 +308,54 @@ def register_app_tools(apps: Apps, api: MyobuApi) -> None:
         code = (passcode or "").strip() or generate_code()
         res = await api.create_files_share([UploadFile(f.name, f.mime, f.data) for f in prepared], expires_in=expires_in, passcode=code)
         log.info("myobu_send_files %s (%d file(s))", res.share_id, len(prepared))
-        lines = [f"{len(prepared)} file(s) shared: {', '.join(f.name for f in prepared)}", _sent_summary(code, res)]
-        if skipped:
-            lines.append(f"Skipped (looks like a secrets file, not uploaded): {', '.join(skipped)}")
-        text = "\n".join(lines)
-        card = {
-            "result": text,  # the full text, under the key this tool used before the card existed
-            "code": code,
-            "url": res.url,
-            "expires_at": res.expires_at,
-            "share_id": res.share_id,
-            "delete_token": res.delete_token,
-            "files": [{"name": f.name, "size": len(f.data)} for f in prepared],
-            "skipped": skipped,
-        }
-        return CallToolResult(content=[TextContent(type="text", text=text)], structured_content=card)
+        return _files_shared(code, res, [(f.name, len(f.data)) for f in prepared], skipped)
+
+    @apps.tool(
+        resource_uri=CARD_URI,
+        name="myobu_finish_upload",
+        title="Finish a Myobu upload",
+        description=(
+            "Step 2 of 2 of a direct upload: after every curl command from myobu_begin_upload has succeeded, call this with "
+            "the upload_ticket it returned. Myobu checks each file in storage and makes the share live; returns the code, "
+            "link and delete token. Safe to call again: if some files are missing it says so, and you can re-run their curl "
+            "commands (while the links are valid) and call it once more."
+        ),
+    )
+    @_tool_errors
+    async def finish_upload(
+        upload_ticket: Annotated[str, Field(min_length=1, description="The upload_ticket from myobu_begin_upload, unchanged.")],
+    ) -> CallToolResult:
+        t = _read_ticket(upload_ticket)
+        try:
+            confirm = await api.confirm_files_share(t.share_id, [f[0] for f in t.files])
+        except MyobuError as err:
+            if err.status == 422:
+                raise FileProblem(
+                    "None of the files are in storage yet, or their size did not match what myobu_begin_upload declared. "
+                    "Run the curl commands from myobu_begin_upload (each must print no error), then call this again. "
+                    "If the links have expired, start over with myobu_begin_upload."
+                ) from err
+            if err.status != 404:
+                raise
+            confirm = None  # not pending any more: already live (a repeated call), or expired and cleaned up
+        try:
+            meta = await api.get_meta(t.share_id, t.code)
+        except MyobuError as err:
+            if err.status != 404:
+                raise
+            if confirm is None:
+                raise FileProblem(
+                    "This upload is no longer open: unfinished uploads are removed after about 10 minutes. "
+                    "Start over with myobu_begin_upload."
+                ) from err
+            raise FileProblem(
+                "Some files arrived, but not all: the share is not live yet. Re-run the curl commands of the files whose "
+                "upload failed (a size or type mismatch is refused), then call myobu_finish_upload again with the same ticket."
+            ) from err
+        url = confirm["url"] if confirm else f"{api.base_url}/s/{t.share_id}"
+        res = CreatedShare(t.share_id, t.delete_token, url, meta.get("expires_at"))
+        log.info("myobu_finish_upload %s (%d file(s))", t.share_id, len(t.files))
+        return _files_shared(t.code, res, [(name, size) for _, name, size in t.files], t.skipped)
 
 
 def register_tools(mcp: MCPServer, api: MyobuApi) -> None:
@@ -321,6 +432,58 @@ def register_tools(mcp: MCPServer, api: MyobuApi) -> None:
         res = await api.create_text_share(content, expires_in=expires_in, one_time=one_time, passcode=code)
         log.info("myobu_send_text %s", res.share_id)
         return f"Text shared{' (one-time: deleted after the first read)' if one_time else ''}.\n{_sent_summary(code, res)}"
+
+    @tool(
+        "myobu_begin_upload",
+        "Start a direct upload to Myobu",
+        "Step 1 of 2 for sending files you can reach from a shell (your sandbox or disk), of any type up to 100 MB in total: "
+        "the bytes go straight from your shell to storage and never pass through a tool call. Prefer this to "
+        "myobu_send_files for anything over about 50 KB or binary (images, PDFs, archives). Give each file's path and exact "
+        "size in bytes (`wc -c < FILE`). Returns one curl command per file: run each exactly as given; the size and type are "
+        "signed into its link, so the file must not change in between. Then call myobu_finish_upload with the upload_ticket. "
+        "Links expire in 10 minutes. If curl fails with a proxy or network error (not an XML error from storage), the user "
+        "must allow the storage host in their network settings (on claude.ai: Settings > Capabilities). Executables and "
+        "scripts are refused; secret-looking files (.env, keys, credentials) are skipped.",
+    )
+    async def begin_upload(
+        files: Annotated[list[UploadIn], Field(min_length=1, max_length=MAX_FILES)],
+        expires_in: _expires(DAY) = DAY,
+        passcode: Passcode = None,
+    ) -> str:
+        planned, skipped = plan_files([(f.path, f.size) for f in files], max_files=MAX_FILES)
+        if not planned:
+            raise FileProblem("Nothing to send: every file looked like a secrets file and was skipped.")
+        code = (passcode or "").strip() or generate_code()
+        init = await api.init_files_share([(p.name, p.size, p.mime) for p in planned], expires_in=expires_in, passcode=code)
+        urls = init["upload_urls"]
+        ticket = _make_ticket(
+            _Ticket(init["share_id"], code, init["delete_token"], [(u["file_id"], p.name, p.size) for u, p in zip(urls, planned, strict=True)], skipped)
+        )
+        log.info("myobu_begin_upload %s (%d file(s))", init["share_id"], len(planned))
+        minutes = max(1, min(int(u.get("expires_in") or 600) for u in urls) // 60)
+        hosts = sorted({urlsplit(u["url"]).hostname or "" for u in urls})
+        lines = [
+            (
+                f"Upload started for {len(planned)} file(s); the share is not live until myobu_finish_upload. "
+                f"Run these commands within {minutes} minutes, from the folder the paths are relative to:"
+            ),
+            "",
+        ]
+        for u, p in zip(urls, planned, strict=True):
+            path = files[p.index].path
+            lines.append(f"# {p.name} ({p.size} bytes)")
+            lines.append(f"curl -sS --fail-with-body -T {shlex.quote(path)} -H {shlex.quote('Content-Type: ' + p.mime)} {shlex.quote(u['url'])}")
+        lines += [
+            "",
+            (
+                "Each command prints nothing on success. A 403 with SignatureDoesNotMatch means the file's size or type "
+                f"differs from what was declared. Storage host (allow it if a proxy blocks it): {', '.join(hosts)}"
+            ),
+        ]
+        if skipped:
+            lines.append(f"Skipped (looks like a secrets file, not uploaded): {', '.join(skipped)}")
+        lines.append(f"When all uploads succeeded, call myobu_finish_upload with upload_ticket: {ticket}")
+        return "\n".join(lines)
 
     @tool(
         "myobu_receive",

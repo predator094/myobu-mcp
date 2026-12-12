@@ -128,20 +128,37 @@ class MyobuApi:
                 client, "DELETE", f"/api/shares/{quote(share_id, safe='')}", headers={"X-Delete-Token": delete_token}
             )
 
-    async def create_files_share(self, files: list[UploadFile], *, expires_in: int, passcode: str) -> CreatedShare:
+    async def init_files_share(self, files: list[tuple[str, int, str]], *, expires_in: int, passcode: str) -> dict[str, Any]:
+        """Step 1 of a files share: (name, size, mime) per file -> share_id, delete_token, upload_urls.
+
+        Each upload URL is presigned for that file's exact size and type; the share stays
+        pending (invisible) until confirm_files_share.
+        """
         async with self._client() as client:
-            init = await self._request(
+            return await self._request(
                 client,
                 "POST",
                 "/api/shares/init",
                 json={
                     "type": "files",
-                    "file_metadata": [{"name": f.name, "size": len(f.data), "mime": f.mime} for f in files],
+                    "file_metadata": [{"name": name, "size": size, "mime": mime} for name, size, mime in files],
                     "expires_in": expires_in,
                     "passcode": passcode,
                     "one_time": False,
                 },
             )
+
+    async def confirm_files_share(self, share_id: str, file_ids: list[int | str]) -> dict[str, Any]:
+        """Step 3: the backend checks each upload in storage; the share goes live once all are there."""
+        async with self._client() as client:
+            return await self._request(
+                client, "POST", f"/api/shares/{quote(share_id, safe='')}/confirm", json={"file_ids": file_ids}
+            )
+
+    async def create_files_share(self, files: list[UploadFile], *, expires_in: int, passcode: str) -> CreatedShare:
+        """All three steps here, for files whose bytes this server already holds."""
+        init = await self.init_files_share([(f.name, len(f.data), f.mime) for f in files], expires_in=expires_in, passcode=passcode)
+        async with self._client() as client:
             for item, f in zip(init["upload_urls"], files, strict=True):
                 try:
                     res = await client.put(item["url"], content=f.data, headers={"Content-Type": f.mime})
@@ -149,12 +166,7 @@ class MyobuApi:
                     raise MyobuError(0, f"Upload of {f.name} failed: {err}") from err
                 if res.status_code >= 400:
                     raise MyobuError(res.status_code, f"Upload of {f.name} to storage failed (HTTP {res.status_code}).")
-            confirm = await self._request(
-                client,
-                "POST",
-                f"/api/shares/{init['share_id']}/confirm",
-                json={"file_ids": [u["file_id"] for u in init["upload_urls"]]},
-            )
+        confirm = await self.confirm_files_share(init["share_id"], [u["file_id"] for u in init["upload_urls"]])
         return CreatedShare(init["share_id"], init["delete_token"], confirm["url"], to_utc_iso(confirm.get("expires_at")))
 
     async def lookup_by_code(self, code: str) -> str:

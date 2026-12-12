@@ -91,6 +91,8 @@ async def test_send_files_bound_to_card():
     async with connect() as client:
         tools = {t.name: t for t in (await client.list_tools()).tools}
         assert tools["myobu_send_files"].meta["ui"]["resourceUri"] == "ui://myobu/share-card.html"
+        assert tools["myobu_finish_upload"].meta["ui"]["resourceUri"] == "ui://myobu/share-card.html"
+        assert not (tools["myobu_begin_upload"].meta or {}).get("ui")  # nothing to show until the share is live
         res = await client.read_resource("ui://myobu/share-card.html")
     assert res.contents[0].mime_type == "text/html;profile=mcp-app"
     assert "<html" in res.contents[0].text.lower()

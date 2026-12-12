@@ -75,16 +75,27 @@ class BundleFile:
     mime: str
 
 
-def prepare_files(items: list[tuple[str, bytes]], reserved: int = 0, max_files: int = MAX_FILES - 2) -> tuple[list[BundleFile], list[str]]:
-    """Check (path, bytes) pairs and give each a unique upload name. Returns (files, skipped paths).
+@dataclass
+class PlannedFile:
+    index: int  # position in the input list
+    name: str  # upload name, unique within the share
+    original_path: str
+    size: int
+    mime: str
 
-    The bundle file names are always taken, so a plain share can never pass for a context bundle.
+
+def plan_files(items: list[tuple[str, int]], reserved: int = 0, max_files: int = MAX_FILES - 2) -> tuple[list[PlannedFile], list[str]]:
+    """Check (path, size) pairs and give each a unique upload name. Returns (files, skipped paths).
+
+    Needs only names and sizes, so it serves both inline sends and direct uploads, where the
+    bytes never reach this server. The bundle file names are always taken, so a plain share
+    can never pass for a context bundle.
     """
-    files: list[BundleFile] = []
+    files: list[PlannedFile] = []
     skipped: list[str] = []
     taken = {CONTEXT_NAME.lower(), MANIFEST_NAME.lower()}
     total = reserved
-    for path, data in items:
+    for index, (path, size) in enumerate(items):
         rel = clean_path(path)
         name = posixpath.basename(rel)
         if not name or name == "..":
@@ -94,9 +105,9 @@ def prepare_files(items: list[tuple[str, bytes]], reserved: int = 0, max_files: 
             continue
         if _ext(name) in BLOCKED_EXT:
             raise FileProblem(f"Myobu does not accept {_ext(name)} files: {path}")
-        if not data:
+        if size <= 0:
             raise FileProblem(f"File is empty (Myobu rejects empty files): {path}")
-        total += len(data)
+        total += size
         if total > MAX_TOTAL_BYTES:
             raise FileProblem("Files exceed the 100 MB limit per share.")
         stem, ext = posixpath.splitext(name)
@@ -104,10 +115,16 @@ def prepare_files(items: list[tuple[str, bytes]], reserved: int = 0, max_files: 
         while unique.lower() in taken:
             unique, n = f"{stem} ({n}){ext}", n + 1
         taken.add(unique.lower())
-        files.append(BundleFile(unique, rel, data, mime_of(name)))
+        files.append(PlannedFile(index, unique, rel, size, mime_of(name)))
     if len(files) > max_files:
         raise FileProblem(f"At most {max_files} files per share.")
     return files, skipped
+
+
+def prepare_files(items: list[tuple[str, bytes]], reserved: int = 0, max_files: int = MAX_FILES - 2) -> tuple[list[BundleFile], list[str]]:
+    """plan_files for (path, bytes) pairs. Returns (files with their bytes, skipped paths)."""
+    planned, skipped = plan_files([(path, len(data)) for path, data in items], reserved, max_files)
+    return [BundleFile(p.name, p.original_path, items[p.index][1], p.mime) for p in planned], skipped
 
 
 def build_bundle(title: str, markdown: str, files: list[BundleFile]) -> list[BundleFile]:
