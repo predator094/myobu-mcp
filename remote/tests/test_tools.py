@@ -3,6 +3,7 @@
 import base64
 import json
 import re
+import shlex
 from pathlib import Path
 
 import httpx2
@@ -30,7 +31,16 @@ class FakeMyobu:
     def __init__(self):
         self.shares: dict[str, dict] = {}  # share_id -> {type, passcode, one_time, token, files | content}
         self.blobs: dict[str, bytes] = {}
+        self.inits: list[dict] = []  # every init request body, in order
         self.n = 0
+
+    def put(self, file_id: str, data: bytes, content_type: str | None) -> httpx2.Response:
+        """Storage PUT, as the real presigned URL behaves: size and type are signed."""
+        f = next(f for s in self.shares.values() if s["type"] == "files" for f in s["files"] if f["file_id"] == file_id)
+        if len(data) != f["size"] or content_type != f["mime"]:
+            return httpx2.Response(403, text="<Error><Code>SignatureDoesNotMatch</Code></Error>")
+        self.blobs[file_id] = data
+        return httpx2.Response(200)
 
     def _id(self, prefix: str) -> str:
         self.n += 1
@@ -59,16 +69,31 @@ class FakeMyobu:
         if m == "POST" and path == "/api/shares/init":
             body = json.loads(req.content)
             sid = self._id("S")
-            files = [{"file_id": self._id("F"), "name": f["name"]} for f in body["file_metadata"]]
-            self.shares[sid] = {"type": "files", "passcode": body["passcode"], "one_time": False, "token": "tok-" + sid, "files": files}
-            urls = [{"file_id": f["file_id"], "url": f"https://storage.test/{f['file_id']}"} for f in files]
+            files = [
+                {"file_id": self._id("F"), "name": f["name"], "size": f["size"], "mime": f.get("mime"), "confirmed": False}
+                for f in body["file_metadata"]
+            ]
+            self.shares[sid] = {"type": "files", "status": "pending", "passcode": body["passcode"], "one_time": False, "token": "tok-" + sid, "files": files}
+            self.inits.append(body)
+            urls = [{"file_id": f["file_id"], "url": f"https://storage.test/{f['file_id']}", "expires_in": 600} for f in files]
             return httpx2.Response(200, json={"share_id": sid, "delete_token": "tok-" + sid, "upload_urls": urls})
         if m == "PUT" and req.url.host == "storage.test":
-            self.blobs[path.strip("/")] = req.content
-            return httpx2.Response(200)
+            return self.put(path.strip("/"), req.content, req.headers.get("Content-Type"))
         if m == "GET" and req.url.host == "storage.test":
             return httpx2.Response(200, content=self.blobs[path.strip("/")])
         if m == "POST" and (hit := re.fullmatch(r"/api/shares/(\w+)/confirm", path)):
+            share = self.shares.get(hit[1])
+            if share is None or share["status"] != "pending":
+                return httpx2.Response(404, json={"detail": "Pending share not found"})
+            wanted = set(json.loads(req.content)["file_ids"])
+            confirmed_any = False
+            for f in share["files"]:
+                if f["file_id"] in wanted and not f["confirmed"] and len(self.blobs.get(f["file_id"], b"")) == f["size"]:
+                    f["confirmed"] = confirmed_any = True
+            if not confirmed_any:
+                return httpx2.Response(422, json={"detail": "No files could be verified in storage"})
+            if all(f["confirmed"] for f in share["files"]):
+                share["status"] = "active"
             return httpx2.Response(200, json={"url": f"{BASE}/s/{hit[1]}", "expires_at": "2026-12-19T00:00:00"})
         if m == "GET" and (hit := re.fullmatch(r"/api/shares/by-passcode/(.+)", path)):
             for sid, s in self.shares.items():
@@ -77,7 +102,7 @@ class FakeMyobu:
             return httpx2.Response(404, json={"detail": "not found"})
         if m == "GET" and (hit := re.fullmatch(r"/api/shares/(\w+)(/files/(\w+)/download-url)?", path)):
             share = self.shares.get(hit[1])
-            if share is None:
+            if share is None or share.get("status") == "pending":
                 return httpx2.Response(404, json={"detail": "not found"})
             if req.headers.get("X-Passcode") != share["passcode"]:
                 return httpx2.Response(401, json={"detail": "passcode"})
@@ -112,6 +137,8 @@ async def test_tools_are_listed(fake):
         "myobu_load_context",
         "myobu_send_text",
         "myobu_send_files",
+        "myobu_begin_upload",
+        "myobu_finish_upload",
         "myobu_receive",
         "myobu_delete",
     }  # no myobu_list_sent: a remote server keeps no ledger
@@ -324,3 +351,141 @@ def test_clean_path():
 def test_prepare_files_rejects_empty():
     with pytest.raises(FileProblem, match="empty"):
         prepare_files([("a.txt", b"")])
+
+
+# ── Direct upload: myobu_begin_upload → curl → myobu_finish_upload ─────────────
+
+
+def curl_commands(text: str) -> list[list[str]]:
+    """The curl commands in a begin_upload result, split as a shell would."""
+    return [shlex.split(line.strip()) for line in text.splitlines() if line.strip().startswith("curl ")]
+
+
+def run_curl(fake: FakeMyobu, argv: list[str], files: dict[str, bytes]) -> int:
+    """Do what `curl -T <path> -H 'Content-Type: x' <url>` does, against the fake storage."""
+    path = argv[argv.index("-T") + 1]
+    ctype = argv[argv.index("-H") + 1].removeprefix("Content-Type: ")
+    url = argv[-1]
+    assert url.startswith("https://storage.test/")
+    return fake.put(url.rsplit("/", 1)[1], files[path], ctype).status_code
+
+
+def ticket_of(text: str) -> str:
+    return re.search(r"upload_ticket: (\S+)", text)[1]
+
+
+JPEG = b"\xff\xd8\xff" + b"x" * 5000
+
+
+async def test_begin_upload_returns_signed_curl_commands(fake):
+    async with connect(fake) as client:
+        res = await client.call_tool(
+            "myobu_begin_upload",
+            {"files": [{"path": "/mnt/data/My Photo.jpg", "size": len(JPEG)}, {"path": "notes.md", "size": 12}, {"path": ".env", "size": 9}], "passcode": "UPL234"},
+        )
+    assert not res.is_error, text_of(res)
+    text = text_of(res)
+    cmds = curl_commands(text)
+    assert len(cmds) == 2  # .env skipped
+    assert cmds[0][cmds[0].index("-T") + 1] == "/mnt/data/My Photo.jpg"  # the path as given, quoted for the shell
+    assert "Content-Type: image/jpeg" in cmds[0] and "Content-Type: text/markdown" in cmds[1]
+    assert "storage.test" in text  # the host to allowlist is named
+    assert "Skipped (looks like a secrets file, not uploaded): .env" in text
+    assert fake.inits[0]["file_metadata"] == [
+        {"name": "My Photo.jpg", "size": len(JPEG), "mime": "image/jpeg"},
+        {"name": "notes.md", "size": 12, "mime": "text/markdown"},
+    ]
+    assert fake.inits[0]["passcode"] == "UPL234"
+
+
+async def test_direct_upload_round_trip(fake):
+    files = {"pic.jpg": JPEG}
+    async with connect(fake) as client:
+        begun = await client.call_tool("myobu_begin_upload", {"files": [{"path": "pic.jpg", "size": len(JPEG)}], "passcode": "RND234"})
+        # Not live before finish.
+        early = await client.call_tool("myobu_receive", {"code_or_url": "RND234"})
+        assert early.is_error
+
+        for argv in curl_commands(text_of(begun)):
+            assert run_curl(fake, argv, files) == 200
+        done = await client.call_tool("myobu_finish_upload", {"upload_ticket": ticket_of(text_of(begun))})
+        assert not done.is_error, text_of(done)
+        got = await client.call_tool("myobu_receive", {"code_or_url": "RND234"})
+
+    text = text_of(done)
+    assert "1 file(s) shared: pic.jpg" in text and "Code: RND234" in text and "Delete token: tok-" in text
+    sc = done.structured_content  # the share card
+    assert sc["code"] == "RND234" and sc["files"] == [{"name": "pic.jpg", "size": len(JPEG)}]
+    assert sc["url"].endswith("/s/" + sc["share_id"]) and sc["result"] == text
+    assert "pic.jpg (5003 bytes, binary" in text_of(got)
+
+
+async def test_finish_before_upload_explains_and_can_retry(fake):
+    files = {"a.txt": b"hello"}
+    async with connect(fake) as client:
+        begun = await client.call_tool("myobu_begin_upload", {"files": [{"path": "a.txt", "size": 5}], "passcode": "RTY234"})
+        ticket = ticket_of(text_of(begun))
+        early = await client.call_tool("myobu_finish_upload", {"upload_ticket": ticket})
+        assert early.is_error and "curl" in text_of(early)
+
+        for argv in curl_commands(text_of(begun)):
+            run_curl(fake, argv, files)
+        done = await client.call_tool("myobu_finish_upload", {"upload_ticket": ticket})
+    assert not done.is_error, text_of(done)
+
+
+async def test_finish_with_some_files_missing_is_error_until_all_arrive(fake):
+    files = {"a.txt": b"aaa", "b.txt": b"bbbb"}
+    async with connect(fake) as client:
+        begun = await client.call_tool(
+            "myobu_begin_upload", {"files": [{"path": "a.txt", "size": 3}, {"path": "b.txt", "size": 4}], "passcode": "PRT234"}
+        )
+        first, second = curl_commands(text_of(begun))
+        run_curl(fake, first, files)
+        ticket = ticket_of(text_of(begun))
+        partial = await client.call_tool("myobu_finish_upload", {"upload_ticket": ticket})
+        assert partial.is_error and "not live yet" in text_of(partial)
+
+        run_curl(fake, second, files)
+        done = await client.call_tool("myobu_finish_upload", {"upload_ticket": ticket})
+    assert not done.is_error, text_of(done)
+    assert "2 file(s) shared: a.txt, b.txt" in text_of(done)
+
+
+async def test_finish_twice_returns_the_share_again(fake):
+    files = {"a.txt": b"hello"}
+    async with connect(fake) as client:
+        begun = await client.call_tool("myobu_begin_upload", {"files": [{"path": "a.txt", "size": 5}], "passcode": "TWC234"})
+        for argv in curl_commands(text_of(begun)):
+            run_curl(fake, argv, files)
+        ticket = ticket_of(text_of(begun))
+        await client.call_tool("myobu_finish_upload", {"upload_ticket": ticket})
+        again = await client.call_tool("myobu_finish_upload", {"upload_ticket": ticket})
+    assert not again.is_error, text_of(again)
+    assert "Code: TWC234" in text_of(again)
+
+
+async def test_wrong_size_upload_is_refused_by_storage(fake):
+    async with connect(fake) as client:
+        begun = await client.call_tool("myobu_begin_upload", {"files": [{"path": "a.txt", "size": 5}]})
+    (argv,) = curl_commands(text_of(begun))
+    assert run_curl(fake, argv, {"a.txt": b"much longer than declared"}) == 403
+
+
+async def test_begin_upload_checks_before_creating_a_share(fake):
+    async with connect(fake) as client:
+        blocked = await client.call_tool("myobu_begin_upload", {"files": [{"path": "run.sh", "size": 10}]})
+        too_big = await client.call_tool("myobu_begin_upload", {"files": [{"path": "a.bin", "size": 101 * 1024 * 1024}]})
+        only_secrets = await client.call_tool("myobu_begin_upload", {"files": [{"path": "id_rsa", "size": 10}]})
+        empty = await client.call_tool("myobu_begin_upload", {"files": [{"path": "a.txt", "size": 0}]})
+    assert blocked.is_error and ".sh" in text_of(blocked)
+    assert too_big.is_error and "100 MB" in text_of(too_big)
+    assert only_secrets.is_error and "Nothing to send" in text_of(only_secrets)
+    assert empty.is_error
+    assert not fake.shares
+
+
+async def test_finish_rejects_a_mangled_ticket(fake):
+    async with connect(fake) as client:
+        res = await client.call_tool("myobu_finish_upload", {"upload_ticket": "not-a-ticket"})
+    assert res.is_error and "upload_ticket" in text_of(res)

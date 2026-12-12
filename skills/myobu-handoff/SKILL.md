@@ -44,6 +44,10 @@ content and returns loaded files in its result. Follow the tool's own schema.
 ## Plain sharing
 
 - Text: `myobu_send_text`; files: `myobu_send_files`; open any code or link: `myobu_receive`.
+- On a remote server, `myobu_send_files` carries file contents in the call, so keep
+  it for small files (about 50 KB in all). For larger or binary files, if you can
+  run shell commands: `myobu_begin_upload` (paths and exact sizes), run the `curl`
+  commands it returns, then `myobu_finish_upload` with its ticket.
 - `myobu_delete` revokes a share. On a local server it finds the share by code in
   the list `myobu_list_sent` shows; a remote server keeps no list, so pass the
   share id and delete token the send or save returned (find them earlier in the
